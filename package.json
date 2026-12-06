@@ -1,6 +1,6 @@
 {
   "name": "@weugit/cloud-acp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unified Agent Client Protocol (ACP) adapter bridging Cursor Cloud, Codex Cloud, Kiro Cloud, Antigravity Remote, Gemini Web (Email + T3 MCP), OpenHands Cloud, Grok Bot, and Smart Router into T3 Code, DeepSeek Harness, Orca, OpenHands, and Zed.",
   "type": "module",
   "license": "MIT",
@@ -29,9 +29,9 @@
     "nodemailer": "^10.6.3"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@types/nodemailer": "^7.0.0",
+    "@types/node": "^26.0.0",
+    "@types/nodemailer": "^8.0.0",
     "tsx": "^4.19.0",
-    "typescript": "^5.7.0"
+    "typescript": "^7.0.0"
   }
 }

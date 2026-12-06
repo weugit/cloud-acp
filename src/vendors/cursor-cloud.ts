@@ -139,11 +139,10 @@ export class CursorCloudAdapter implements VendorAdapter {
         createPayload.model = ctx.session.model;
       }
       if (ctx.webhookBaseUrl) {
+        const secret = process.env.CLOUD_ACP_WEBHOOK_SECRET?.trim();
         createPayload.webhook = {
           url: `${ctx.webhookBaseUrl}/callback/${encodeURIComponent(ctx.session.sessionId)}`,
-          ...(process.env.CLOUD_ACP_WEBHOOK_SECRET
-            ? { secret: process.env.CLOUD_ACP_WEBHOOK_SECRET }
-            : {}),
+          ...(secret ? { secret } : {}),
         };
       }
 

@@ -4,9 +4,13 @@ import { Logger } from "./logger.js";
 import type { WebhookCallbackPayload } from "./types.js";
 
 interface Waiter {
-  resolve: (payload: WebhookCallbackPayload) => void;
+  resolve: (payload: WebhookCallbackPayload | null) => void;
   timer: NodeJS.Timeout;
-  cleanup: () => void;
+}
+
+interface WebhookServerOptions {
+  listenHost?: string;
+  publicBaseUrl?: string;
 }
 
 /**
@@ -21,28 +25,53 @@ export class LocalWebhookServer {
   private readonly logger = new Logger("webhook-server");
   private readonly waiters = new Map<string, Waiter[]>();
   private readonly buffered = new Map<string, WebhookCallbackPayload>();
+  private readonly host: string;
+  private readonly secret?: string;
+  private readonly publicBaseUrl?: string;
 
   constructor(
     private readonly port: number,
-    private readonly secret?: string
-  ) {}
+    secret?: string,
+    options: WebhookServerOptions = {}
+  ) {
+    this.secret = secret?.trim();
+    this.host = options.listenHost?.trim() || "127.0.0.1";
+    const configuredUrl = options.publicBaseUrl?.trim();
+    if (configuredUrl) {
+      const url = URL.canParse(configuredUrl) ? new URL(configuredUrl) : undefined;
+      if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        throw new Error("CLOUD_ACP_WEBHOOK_PUBLIC_URL must be an HTTP(S) base URL without credentials, a query or a fragment.");
+      }
+      this.publicBaseUrl = url.href.replace(/\/+$/, "");
+    }
+  }
 
   get baseUrl(): string | undefined {
-    return this.boundPort > 0 ? `http://127.0.0.1:${this.boundPort}` : undefined;
+    return this.boundPort ? this.publicBaseUrl ?? this.localUrl : undefined;
+  }
+
+  get localUrl(): string | undefined {
+    const host = this.host === "::" ? "::1" : this.host === "0.0.0.0" ? "127.0.0.1" : this.host;
+    const formatted = host.includes(":") ? `[${host}]` : host;
+    return this.boundPort ? `http://${formatted}:${this.boundPort}` : undefined;
   }
 
   async start(): Promise<string> {
+    if (!this.secret) throw new Error("CLOUD_ACP_WEBHOOK_SECRET is required to start the webhook listener.");
     if (this.server) return this.baseUrl!;
     return new Promise((resolve, reject) => {
       const srv = http.createServer((req, res) => {
-        void this.handleRequest(req, res);
+        void this.handleRequest(req, res).catch(() => {
+          if (res.headersSent) res.destroy();
+          else res.writeHead(400).end();
+        });
       });
       srv.on("error", reject);
-      srv.listen(this.port, "127.0.0.1", () => {
+      srv.listen(this.port, this.host, () => {
         const addr = srv.address();
         this.boundPort = typeof addr === "object" && addr ? addr.port : this.port;
         this.server = srv;
-        this.logger.info(`Listening on http://127.0.0.1:${this.boundPort}`);
+        this.logger.info(`Listening on ${this.host} port ${this.boundPort}`);
         resolve(this.baseUrl!);
       });
     });
@@ -52,11 +81,11 @@ export class LocalWebhookServer {
     if (!this.server) return;
     for (const list of this.waiters.values()) {
       for (const w of list) {
-        clearTimeout(w.timer);
-        w.cleanup();
+        w.resolve(null);
       }
     }
     this.waiters.clear();
+    this.buffered.clear();
     await new Promise<void>((resolve) => {
       this.server?.close(() => resolve());
     });
@@ -109,9 +138,6 @@ export class LocalWebhookServer {
           resolve(payload);
         },
         timer,
-        cleanup: () => {
-          signal.removeEventListener("abort", onAbort);
-        },
       };
 
       signal.addEventListener("abort", onAbort, { once: true });
@@ -134,8 +160,7 @@ export class LocalWebhookServer {
   }
 
   private verifySignature(rawBody: Buffer, signatureHeader: string | undefined): boolean {
-    if (!this.secret) return true;
-    if (!signatureHeader) return false;
+    if (!this.secret || !signatureHeader) return false;
     const expectedHex = crypto
       .createHmac("sha256", this.secret)
       .update(rawBody)
@@ -186,6 +211,7 @@ export class LocalWebhookServer {
     let parsed: Record<string, unknown> = {};
     try {
       parsed = rawBody.length > 0 ? (JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>) : {};
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Expected an object");
     } catch {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "Invalid JSON body" }));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { runCommand } from "../src/core/subprocess.js";
+import { isBinaryAvailable, runCommand } from "../src/core/subprocess.js";
 
 test("multiline prompts reach the native CLI unchanged on stdin, with only the expected arguments", async () => {
   const prompt = '中文 & paired | fields ^ "quoted"\r\nsecond line\n';
@@ -26,4 +26,9 @@ test("subprocess output preserves multibyte characters across pipe reads", async
   `], { shell: false, timeoutMs: 5000 });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.stdout, "中文");
+});
+
+test("binary checks accept an explicitly configured executable path", async () => {
+  assert.equal(await isBinaryAvailable(process.execPath), true);
+  assert.equal(await isBinaryAvailable(`${process.execPath}.missing`), false);
 });

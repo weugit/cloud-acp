@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 
 export interface RunCommandOptions {
@@ -142,8 +144,15 @@ export function runCommand(
 
 export async function isBinaryAvailable(binary: string): Promise<boolean> {
   try {
-    const checkCmd = process.platform === "win32" ? "where" : "which";
-    const res = await runCommand(checkCmd, [binary], { timeoutMs: 3000 });
+    const windows = process.platform === "win32";
+    if (windows && /\.(cmd|bat)$/i.test(binary)) return false;
+    if (windows ? /[\\/]/.test(binary) : binary.includes("/")) {
+      await access(binary, constants.X_OK);
+      return (await stat(binary)).isFile();
+    }
+    const checkCmd = windows ? "where.exe" : "which";
+    const name = windows && !/\.(exe|com)$/i.test(binary) ? `${binary}.exe` : binary;
+    const res = await runCommand(checkCmd, [name], { timeoutMs: 3000 });
     return res.code === 0;
   } catch {
     return false;

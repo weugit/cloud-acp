@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
-import { loadCredentialsSync, maskSecret, saveCredentials } from "../core/credentials.js";
+import { isManagedCredentialKey, loadCredentialsSync, maskSecret, saveCredentials } from "../core/credentials.js";
 import { SessionLedger } from "../core/ledger.js";
 import { runCommand } from "../core/subprocess.js";
 import type { VendorId } from "../core/types.js";
@@ -114,17 +114,29 @@ export async function startSetupServer(options: Pick<SetupServerOptions, "focusV
 
     if (req.method === "POST" && pathname === "/api/save") {
       const body = await readJsonBody(req);
+      if (!body) {
+        res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "Expected a JSON object." }));
+        return;
+      }
       const patch: Record<string, string | null> = {};
       for (const [k, v] of Object.entries(body)) {
-        if (typeof v === "string") {
-          // Ignore masked placeholders untouched by user
-          if (v.includes("••••")) continue;
-          patch[k] = v;
-        } else if (v === null) {
-          patch[k] = null;
+        if (!isManagedCredentialKey(k) || (typeof v !== "string" && v !== null)) {
+          res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Unsupported credential field or value." }));
+          return;
         }
+        // Ignore masked placeholders untouched by user.
+        if (typeof v === "string" && v.includes("••••")) continue;
+        patch[k] = v;
       }
-      await saveCredentials(patch);
+      try {
+        await saveCredentials(patch);
+      } catch {
+        res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "Could not save credentials." }));
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -132,7 +144,7 @@ export async function startSetupServer(options: Pick<SetupServerOptions, "focusV
 
     if (req.method === "POST" && pathname === "/api/cli-login") {
       const body = await readJsonBody(req);
-      const vendor = String(body.vendor || "");
+      const vendor = String(body?.vendor || "");
       const action = CLI_OAUTH_ACTIONS[vendor];
       if (!action) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
@@ -218,14 +230,20 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
   }
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown> | null> {
+  try {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+  } catch {
+    return null;
   }
-  const text = Buffer.concat(chunks).toString("utf8").trim();
-  if (!text) return {};
-  return JSON.parse(text) as Record<string, unknown>;
+  return null;
 }
 
 function renderSetupHtml(focusVendor: string): string {

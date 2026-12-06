@@ -63,6 +63,8 @@ curl -fsSL https://raw.githubusercontent.com/weugit/cloud-acp/main/install.sh | 
 
 设置页仅监听本机回环地址，每次启动都会生成新令牌。请保留自动打开的完整链接。需要手动打开时，运行 `cloud-acp setup --no-browser`，在本机浏览器打开终端显示的完整链接。链接只在本次启动期间有效。
 
+`credentials.json` 只加载设置页提供的字段，下次保存时会移除文件中其余字段。若曾手工在该文件中配置 CLI 路径、Gemini 自定义派发、SMTP 主机、Webhook 监听地址等高级选项，请在再次保存前，将仍需要的 Cloud ACP 变量移到启动 Cloud ACP 的终端环境，或填到 ACP 提供方的环境变量设置中。设置页字段会沿用现有保存值。
+
 ---
 
 ## 三、9 个可用提供方（`--vendor` 参数）

@@ -7,37 +7,25 @@ export type CredentialMap = Record<string, string>;
 
 export const MANAGED_CREDENTIAL_KEYS = [
   "CURSOR_API_KEY",
-  "CURSOR_CLOUD_BASE_URL",
   "CURSOR_CLOUD_DEFAULT_MODEL",
-  "CURSOR_CLOUD_AUTO_PR",
-  "CODEX_CLI_BIN",
   "CODEX_CLOUD_ENV_ID",
-  "KIRO_CLI_BIN",
-  "KIRO_CLOUD_DEFAULT_MODEL",
-  "AGY_CLI_BIN",
   "ANTIGRAVITY_PROJECT",
-  "ANTIGRAVITY_DEFAULT_MODEL",
-  "GEMINI_WEB_SMTP_HOST",
-  "GEMINI_WEB_SMTP_PORT",
-  "GEMINI_WEB_SMTP_SECURE",
   "GEMINI_WEB_SMTP_USER",
   "GEMINI_WEB_SMTP_PASS",
   "GEMINI_WEB_TO_EMAIL",
-  "GEMINI_WEB_SUBJECT_PREFIX",
-  "GEMINI_WEB_DEFAULT_T3_THREAD_ID",
-  "GEMINI_WEB_DISPATCH_CMD",
-  "OPENHANDS_API_URL",
   "OPENHANDS_API_KEY",
   "OPENHANDS_LLM_MODEL",
   "GROK_BOT_WEBHOOK_URL",
   "GROK_BOT_WEBHOOK_SECRET",
   "CLOUD_ACP_ALLOWED_MODELS",
-  "CLOUD_ACP_WEBHOOK_PORT",
-  "CLOUD_ACP_WEBHOOK_HOST",
-  "CLOUD_ACP_WEBHOOK_PUBLIC_URL",
-  "CLOUD_ACP_WEBHOOK_SECRET",
   "SMART_ROUTER_FALLBACK_ORDER",
 ] as const;
+
+const credentialKeys = new Set<string>(MANAGED_CREDENTIAL_KEYS);
+
+export function isManagedCredentialKey(key: string): boolean {
+  return credentialKeys.has(key);
+}
 
 export function getCredentialsPath(baseDir?: string): string {
   return path.join(baseDir ?? resolveCloudAcpHome(), "credentials.json");
@@ -50,7 +38,7 @@ export function loadCredentialsSync(baseDir?: string): CredentialMap {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const out: CredentialMap = {};
       for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (typeof v === "string" && v.trim().length > 0) {
+        if (isManagedCredentialKey(k) && typeof v === "string" && v.trim().length > 0) {
           out[k] = v.trim();
         }
       }
@@ -66,20 +54,20 @@ export async function saveCredentials(
   patch: Record<string, string | null | undefined>,
   baseDir?: string
 ): Promise<CredentialMap> {
+  const entries = Object.entries(patch);
+  if (entries.some(([key]) => !isManagedCredentialKey(key))) {
+    throw new Error("Unsupported credential field.");
+  }
   const dir = baseDir ?? resolveCloudAcpHome();
   await fsp.mkdir(dir, { recursive: true });
   const filePath = getCredentialsPath(dir);
   const current = loadCredentialsSync(dir);
 
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null || v === "") {
-      delete current[k];
-      delete process.env[k];
-    } else if (typeof v === "string") {
-      const trimmed = v.trim();
-      current[k] = trimmed;
-      process.env[k] = trimmed;
-    }
+  for (const [k, v] of entries) {
+    if (v === undefined) continue;
+    const trimmed = v?.trim();
+    if (trimmed) current[k] = trimmed;
+    else delete current[k];
   }
 
   const tmp = `${filePath}.${process.pid}.tmp`;
@@ -89,6 +77,11 @@ export async function saveCredentials(
     await fsp.chmod(filePath, 0o600);
   } catch {
     // chmod may be a no-op on Windows
+  }
+  for (const [k, v] of entries) {
+    if (v === undefined) continue;
+    if (current[k] === undefined) delete process.env[k];
+    else process.env[k] = current[k];
   }
   return current;
 }

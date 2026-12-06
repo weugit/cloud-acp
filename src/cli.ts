@@ -88,6 +88,7 @@ async function runSelfUpgrade(): Promise<void> {
   process.stdout.write(`正在从 GitHub Releases 拉取最新版 cloud-acp...\n  ${GITHUB_RELEASE_TGZ}\n\n`);
   const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
   const res = await runCommand(npmBin, ["install", "-g", GITHUB_RELEASE_TGZ], {
+    shell: process.platform === "win32",
     timeoutMs: 180000,
     onStdoutLine: (l) => process.stdout.write(`${l}\n`),
     onStderrLine: (l) => process.stderr.write(`${l}\n`),

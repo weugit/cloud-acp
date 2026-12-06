@@ -125,7 +125,10 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
         return;
       }
       try {
-        const result = await runCommand(action.command, action.args, { timeoutMs: 180000 });
+        const result = await runCommand(action.command, action.args, {
+          shell: process.platform === "win32" && !action.command.toLowerCase().endsWith(".exe"),
+          timeoutMs: 180000,
+        });
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(
           JSON.stringify({

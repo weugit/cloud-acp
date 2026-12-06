@@ -67,10 +67,9 @@ export class KiroCloudAdapter implements VendorAdapter {
     if (ctx.session.model && ctx.session.model !== "auto") {
       args.push("--model", ctx.session.model);
     }
-    args.push(ctx.promptText);
-
     const res = await runCommand(this.bin, args, {
       cwd: ctx.session.cwd,
+      stdin: ctx.promptText,
       signal: ctx.signal,
       timeoutMs: Number(process.env.KIRO_CLOUD_TIMEOUT_MS || 1800000),
       onStderrLine: (line) => {

@@ -25,7 +25,7 @@ function request(url: URL, pathname: string, options: http.RequestOptions = {}, 
 
 const rejectedKeys = [
   "PATH", "Path", "ComSpec", "GEMINI_WEB_DISPATCH_CMD", "CODEX_CLI_BIN", "KIRO_CLI_BIN", "AGY_CLI_BIN",
-  "GEMINI_WEB_DISPATCH_PROGRAM", "OTHER_CLI_BIN", "NODE_OPTIONS", "UNKNOWN_CLOUD_ACP_OPTION", "__proto__",
+  "GEMINI_WEB_DISPATCH_PROGRAM", "GEMINI_WEB_DISPATCH_ARGS", "OTHER_CLI_BIN", "NODE_OPTIONS", "UNKNOWN_CLOUD_ACP_OPTION", "__proto__",
 ];
 
 async function credentialFile(t: TestContext) {

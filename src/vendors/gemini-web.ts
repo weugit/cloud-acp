@@ -10,12 +10,73 @@ import {
   inspectGitRepo,
 } from "../core/worktree.js";
 
+function splitLegacyDispatch(command: string): string[] {
+  const args: string[] = [];
+  let quote: "'" | '"' | undefined;
+  let arg: string | undefined;
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i];
+    const next = command[i + 1];
+    if (char === "\\" && quote !== "'" && (next === '"' || (!quote && next === "'"))) {
+      arg = (arg ?? "") + next;
+      i += 1;
+    } else if (quote) {
+      if (char === quote) quote = undefined;
+      else arg = (arg ?? "") + char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      arg ??= "";
+    } else if (/\s/.test(char)) {
+      if (arg !== undefined) args.push(arg);
+      arg = undefined;
+    } else {
+      arg = (arg ?? "") + char;
+    }
+  }
+  if (quote) throw new Error("GEMINI_WEB_DISPATCH_CMD has an unclosed quote.");
+  if (arg !== undefined) args.push(arg);
+  return args;
+}
+
+export function resolveGeminiWebDispatch(env: NodeJS.ProcessEnv = process.env): { program: string; args: string[] } | undefined {
+  let program = env.GEMINI_WEB_DISPATCH_PROGRAM?.trim();
+  let args: string[] = [];
+  const configuredArgs = env.GEMINI_WEB_DISPATCH_ARGS?.trim();
+  if (program) {
+    if (configuredArgs) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(configuredArgs);
+      } catch {
+        throw new Error("GEMINI_WEB_DISPATCH_ARGS must be a JSON array of strings.");
+      }
+      if (!Array.isArray(parsed) || !parsed.every((arg) => typeof arg === "string")) {
+        throw new Error("GEMINI_WEB_DISPATCH_ARGS must be a JSON array of strings.");
+      }
+      args = parsed;
+    }
+  } else {
+    if (configuredArgs) throw new Error("GEMINI_WEB_DISPATCH_ARGS requires GEMINI_WEB_DISPATCH_PROGRAM.");
+    const legacy = env.GEMINI_WEB_DISPATCH_CMD?.trim();
+    if (!legacy) return undefined;
+    [program, ...args] = splitLegacyDispatch(legacy);
+  }
+
+  if (!program?.trim() || [program, ...args].some((arg) => arg.includes("\0"))) {
+    throw new Error("Gemini Web dispatch requires a nonempty program and arguments without NUL characters.");
+  }
+  if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(program)) {
+    throw new Error("Gemini Web dispatch requires a Windows executable. For a Node script, configure node.exe as the program and put the script path in the arguments.");
+  }
+  return { program, args };
+}
+
 /**
  * Gemini Web Official-Compliant ACP Adapter (Zero Reverse Engineering / Zero Cookie Scraping!).
  *
  * Architecture:
  * 1. Dispatches a structured trigger email (`[T3-GEMINI-TASK] <taskId>`) to your own Gmail
- *    using SMTP (Gmail App Password) OR a custom shell command (`GEMINI_WEB_DISPATCH_CMD`).
+ *    using SMTP (Gmail App Password) or a custom dispatch program.
  * 2. Your official Gemini Email-Based Scheduled Action wakes up automatically in the cloud,
  *    consuming your generous Gemini Web (Google AI Pro/Ultra) quota + cloud Linux sandbox +
  *    parallel subagents.
@@ -61,11 +122,10 @@ export class GeminiWebAdapter implements VendorAdapter {
   }
 
   async healthCheck(): Promise<{ ok: boolean; details: string }> {
-    if (process.env.GEMINI_WEB_DISPATCH_CMD) {
-      return {
-        ok: true,
-        details: `Custom dispatch command configured (${process.env.GEMINI_WEB_DISPATCH_CMD}).`,
-      };
+    try {
+      if (resolveGeminiWebDispatch()) return { ok: true, details: "Custom dispatch program configured." };
+    } catch (err) {
+      return { ok: false, details: err instanceof Error ? err.message : String(err) };
     }
     const user = process.env.GEMINI_WEB_SMTP_USER;
     const pass = process.env.GEMINI_WEB_SMTP_PASS;
@@ -74,7 +134,7 @@ export class GeminiWebAdapter implements VendorAdapter {
       return {
         ok: false,
         details:
-          "Configure GEMINI_WEB_SMTP_USER + GEMINI_WEB_SMTP_PASS (Gmail App Password) or GEMINI_WEB_DISPATCH_CMD.",
+          "Configure GEMINI_WEB_SMTP_USER + GEMINI_WEB_SMTP_PASS (Gmail App Password) or GEMINI_WEB_DISPATCH_PROGRAM.",
       };
     }
     return {
@@ -279,17 +339,17 @@ export class GeminiWebAdapter implements VendorAdapter {
     envelope: Record<string, unknown>;
     signal: AbortSignal;
   }): Promise<void> {
-    const customCmd = process.env.GEMINI_WEB_DISPATCH_CMD?.trim();
-    if (customCmd) {
-      const res = await runCommand(customCmd, [], {
-        shell: true,
+    const dispatch = resolveGeminiWebDispatch();
+    if (dispatch) {
+      const res = await runCommand(dispatch.program, dispatch.args, {
+        shell: false,
         stdin: JSON.stringify({ subject: input.subject, body: input.body, envelope: input.envelope }),
         signal: input.signal,
         timeoutMs: 30000,
       });
       if (res.code !== 0) {
         throw new Error(
-          `GEMINI_WEB_DISPATCH_CMD failed (exit ${res.code}): ${res.stderr || res.stdout}`
+          `Gemini Web dispatch program failed (exit ${res.code}): ${res.stderr || res.stdout}`
         );
       }
       return;
@@ -304,7 +364,7 @@ export class GeminiWebAdapter implements VendorAdapter {
 
     if (!user || !pass || !to) {
       throw new Error(
-        "Gemini Web adapter requires GEMINI_WEB_SMTP_USER + GEMINI_WEB_SMTP_PASS (Gmail App Password) or GEMINI_WEB_DISPATCH_CMD."
+        "Gemini Web adapter requires GEMINI_WEB_SMTP_USER + GEMINI_WEB_SMTP_PASS (Gmail App Password) or GEMINI_WEB_DISPATCH_PROGRAM."
       );
     }
 

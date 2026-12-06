@@ -84,6 +84,17 @@ curl -fsSL https://raw.githubusercontent.com/weugit/cloud-acp/main/install.sh | 
 
 Windows 上如果 PATH 里只有 Codex 的 `.cmd` 启动脚本，将 `CODEX_CLI_BIN` 设置为原生 `codex.exe` 的完整路径。
 
+### Gemini Web 自定义派发
+
+在 Cloud ACP 的启动环境中设置 `GEMINI_WEB_DISPATCH_PROGRAM` 为程序路径，`GEMINI_WEB_DISPATCH_ARGS` 为可选的 JSON 字符串数组。自定义派发优先于 SMTP，程序从 stdin 读取包含 `subject`、`body`、`envelope` 的 JSON，提示词在 `body` 中。例如在 PowerShell 中运行 Node 脚本：
+
+```powershell
+$env:GEMINI_WEB_DISPATCH_PROGRAM = 'C:\Program Files\nodejs\node.exe'
+$env:GEMINI_WEB_DISPATCH_ARGS = '["C:/My Scripts/dispatch.mjs","--notify"]'
+```
+
+仅配置旧 `GEMINI_WEB_DISPATCH_CMD` 时，仍可用单引号或双引号包住含空格的程序与参数。未闭合的引号会报错。`%VAR%`、`$VAR`、通配符、管道和重定向符号按字面传递。旧配置依赖这些 shell 行为或 Windows 批处理时，请把对应逻辑移到派发脚本，再用程序路径和参数数组调用该脚本。两种格式同时存在时，以 `GEMINI_WEB_DISPATCH_PROGRAM` 为准。
+
 ### 可选的 Webhook 回调
 
 Webhook 回调默认关闭（`CLOUD_ACP_WEBHOOK_PORT=0`）。Cursor 通过轮询查询进度，Gemini Web 通过 Git 分支或结果文件收取结果，Grok Bot 返回触发请求的响应。

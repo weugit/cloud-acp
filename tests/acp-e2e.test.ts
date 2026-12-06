@@ -167,14 +167,19 @@ test("LocalWebhookServer verifies HMAC-SHA256 signatures and wakes waiting Gemin
   const baseUrl = await wh.start();
 
   // Create tiny cross-platform dispatch command that reads stdin envelope and posts signed webhook callback
-  const dispatchScript = path.join(tmpHome, "mock-dispatch.mjs");
+  const dispatchScript = path.join(tmpHome, "mock dispatch.mjs");
+  const dispatchArgs = ["%PATH% $HOME * & | > ^", ""];
+  const prompt = 'Deep research ACP architecture t3_thread_id=thr_demo\nSecond line & | "quoted"';
   await fs.writeFile(
     dispatchScript,
     `
+import assert from "node:assert/strict";
 import crypto from "node:crypto";
 let raw = "";
 for await (const c of process.stdin) raw += c;
 const data = JSON.parse(raw);
+assert.deepEqual(process.argv.slice(2), ${JSON.stringify(dispatchArgs)});
+assert.ok(data.body.includes(${JSON.stringify(prompt)}));
 const taskId = data.envelope.taskId;
 const cbUrl = data.envelope.callbackUrl;
 const body = JSON.stringify({
@@ -194,12 +199,15 @@ setTimeout(async () => {
     "utf8"
   );
 
-  const prevCmd = process.env.GEMINI_WEB_DISPATCH_CMD;
-  const prevPoll = process.env.GEMINI_WEB_POLL_INTERVAL_MS;
+  const previousEnv = [
+    "GEMINI_WEB_DISPATCH_PROGRAM", "GEMINI_WEB_DISPATCH_ARGS", "GEMINI_WEB_DISPATCH_CMD", "GEMINI_WEB_POLL_INTERVAL_MS",
+  ].map((key) => [key, process.env[key]] as const);
   const quote = (arg: string) => process.platform === "win32"
     ? `"${arg}"`
     : `'${arg.replace(/'/g, "'\\''")}'`;
-  process.env.GEMINI_WEB_DISPATCH_CMD = `${quote(process.execPath)} ${quote(dispatchScript)}`;
+  delete process.env.GEMINI_WEB_DISPATCH_PROGRAM;
+  delete process.env.GEMINI_WEB_DISPATCH_ARGS;
+  process.env.GEMINI_WEB_DISPATCH_CMD = [process.execPath, dispatchScript, ...dispatchArgs].map(quote).join(" ");
   process.env.GEMINI_WEB_POLL_INTERVAL_MS = "1000";
 
   try {
@@ -230,16 +238,16 @@ setTimeout(async () => {
       const sess = await cx.request("session/new", { cwd: tmpHome, mcpServers: [] });
       const turn = await cx.request("session/prompt", {
         sessionId: sess.sessionId,
-        prompt: [{ type: "text", text: "Deep research ACP architecture t3_thread_id=thr_demo" }],
+        prompt: [{ type: "text", text: prompt }],
       });
       assert.equal(turn.stopReason, "end_turn");
       assert.ok(out.join("").includes("Gemini Web research completed for gw-"));
     });
   } finally {
-    if (prevCmd === undefined) delete process.env.GEMINI_WEB_DISPATCH_CMD;
-    else process.env.GEMINI_WEB_DISPATCH_CMD = prevCmd;
-    if (prevPoll === undefined) delete process.env.GEMINI_WEB_POLL_INTERVAL_MS;
-    else process.env.GEMINI_WEB_POLL_INTERVAL_MS = prevPoll;
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await wh.stop();
     await fs.rm(tmpHome, { recursive: true, force: true });
   }

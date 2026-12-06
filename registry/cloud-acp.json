@@ -1,0 +1,39 @@
+{
+  "id": "cloud-acp",
+  "name": "Cloud ACP",
+  "version": "0.1.1",
+  "description": "Run cloud agents through ACP, with automatic routing across configured backends.",
+  "repository": "https://github.com/weugit/cloud-acp",
+  "authors": ["cloud-acp contributors"],
+  "license": "MIT",
+  "license_url": "https://github.com/weugit/cloud-acp/blob/main/LICENSE",
+  "distribution": {
+    "binary": {
+      "windows-x86_64": {
+        "archive": "https://github.com/weugit/cloud-acp/releases/download/v0.1.1/cloud-acp-windows-x86_64.zip",
+        "cmd": "./node.exe",
+        "args": ["-e", "require(require('node:path').join(require('node:path').dirname(process.execPath),'registry.cjs'))", "--", "--vendor", "smart-router"]
+      },
+      "darwin-aarch64": {
+        "archive": "https://github.com/weugit/cloud-acp/releases/download/v0.1.1/cloud-acp-darwin-aarch64.tar.gz",
+        "cmd": "./node",
+        "args": ["-e", "require(require('node:path').join(require('node:path').dirname(process.execPath),'registry.cjs'))", "--", "--vendor", "smart-router"]
+      },
+      "darwin-x86_64": {
+        "archive": "https://github.com/weugit/cloud-acp/releases/download/v0.1.1/cloud-acp-darwin-x86_64.tar.gz",
+        "cmd": "./node",
+        "args": ["-e", "require(require('node:path').join(require('node:path').dirname(process.execPath),'registry.cjs'))", "--", "--vendor", "smart-router"]
+      },
+      "linux-aarch64": {
+        "archive": "https://github.com/weugit/cloud-acp/releases/download/v0.1.1/cloud-acp-linux-aarch64.tar.gz",
+        "cmd": "./node",
+        "args": ["-e", "require(require('node:path').join(require('node:path').dirname(process.execPath),'registry.cjs'))", "--", "--vendor", "smart-router"]
+      },
+      "linux-x86_64": {
+        "archive": "https://github.com/weugit/cloud-acp/releases/download/v0.1.1/cloud-acp-linux-x86_64.tar.gz",
+        "cmd": "./node",
+        "args": ["-e", "require(require('node:path').join(require('node:path').dirname(process.execPath),'registry.cjs'))", "--", "--vendor", "smart-router"]
+      }
+    }
+  }
+}

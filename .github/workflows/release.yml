@@ -1,4 +1,4 @@
-name: Release Prebuilt Tarball
+name: Release Cloud ACP
 
 on:
   push:
@@ -7,17 +7,32 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.1)"
+        description: "Existing version tag (e.g. v0.1.1)"
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  portable:
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows-x86_64
+          - runner: macos-15
+            platform: darwin-aarch64
+          - runner: macos-15-intel
+            platform: darwin-x86_64
+          - runner: ubuntu-latest
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-aarch64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -25,18 +40,45 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - name: Pack prebuilt npm tarball
+      - run: npm run release:portable -- --target ${{ matrix.platform }}
+      - run: node scripts/smoke-portable.mjs ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-${{ matrix.platform }}
+          path: tmp/release/cloud-acp-*
+          if-no-files-found: error
+
+  release:
+    needs: portable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-*
+          path: tmp/release
+          merge-multiple: true
+      - run: node scripts/package-portable.mjs manifest "$TAG"
+      - name: Pack legacy npm tarball
         run: |
+          npm ci
           npm run build
-          PACKED=$(npm pack --silent)
-          mv "$PACKED" cloud-acp.tgz
-          sha256sum cloud-acp.tgz > cloud-acp.tgz.sha256
+          PACKED=$(npm pack --silent --pack-destination tmp)
+          mv "tmp/$PACKED" tmp/release/cloud-acp.tgz
+          (cd tmp/release && sha256sum cloud-acp.tgz > cloud-acp.tgz.sha256)
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          gh release create "$TAG" cloud-acp.tgz cloud-acp.tgz.sha256 \
-            --title "cloud-acp $TAG" \
-            --generate-notes \
-            --latest || gh release upload "$TAG" cloud-acp.tgz cloud-acp.tgz.sha256 --clobber
+          gh release create "$TAG" tmp/release/* --verify-tag \
+            --title "cloud-acp $TAG" --generate-notes --latest

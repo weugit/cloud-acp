@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit",
     "dev": "tsx src/cli.ts",
     "start": "node dist/src/cli.js",
-    "test": "npm run build && node --test dist/tests/*.test.js"
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "release:portable": "npm run build && node scripts/package-portable.mjs"
   },
   "engines": {
     "node": ">=18.18.0"

@@ -68,12 +68,21 @@ export interface TurnContext {
   signal: AbortSignal;
   emit: TurnEmit;
   updateSession(patch: Partial<SessionRecord>): Promise<SessionRecord>;
+  resumeRemoteTask?: boolean;
+  beforeRemoteSubmit?(): Promise<void>;
   webhookBaseUrl?: string;
   waitForWebhook?(
     taskId: string,
     timeoutMs: number,
     signal: AbortSignal
   ): Promise<WebhookCallbackPayload | null>;
+}
+
+export class RemoteSubmissionRejected extends Error {}
+
+export function remoteSubmissionHttpError(status: number, message: string): Error {
+  const rejected = [400, 401, 403, 404, 405, 422, 429].includes(status);
+  return rejected ? new RemoteSubmissionRejected(message) : new Error(message);
 }
 
 export interface WebhookCallbackPayload {

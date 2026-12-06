@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import { isBinaryAvailable, runCommand } from "../core/subprocess.js";
 import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
 import { shouldHydrateWorktree } from "../core/worktree.js";
@@ -53,12 +55,11 @@ export class CodexCloudAdapter implements VendorAdapter {
       : { ok: false, details: `\`${this.bin}\` not found in PATH. Install OpenAI Codex CLI first.` };
   }
 
-  async runTurn(ctx: TurnContext): Promise<TurnResult> {
+  private async submit(ctx: TurnContext, timeoutMs: number): Promise<string | undefined> {
     const envId = process.env.CODEX_CLOUD_ENV_ID?.trim();
     if (!envId) {
       throw new Error("Set CODEX_CLOUD_ENV_ID to provide the required --env value.");
     }
-    const timeoutMs = positiveDuration(process.env.CODEX_CLOUD_TIMEOUT_MS, 1800000);
     await ctx.emit.title(`Codex Cloud: ${ctx.promptText.slice(0, 48)}`);
     await ctx.emit.thought(
       `[codex-cloud] Submitting remote cloud task via \`${this.bin} cloud exec\`...\n`
@@ -70,6 +71,7 @@ export class CodexCloudAdapter implements VendorAdapter {
     }
     args.push("-");
 
+    await ctx.beforeRemoteSubmit?.();
     const execRes = await this.run(this.bin, args, {
       cwd: ctx.session.cwd,
       signal: ctx.signal,
@@ -94,7 +96,7 @@ export class CodexCloudAdapter implements VendorAdapter {
       combined.match(/^\s*(task_[a-zA-Z0-9_-]+)\s*$/m);
     const taskId = taskIdMatch?.[1];
     if (taskId) await ctx.updateSession({ remoteTaskId: taskId });
-    if (execRes.aborted) return { stopReason: "cancelled", remoteTaskId: taskId };
+    if (execRes.aborted) return taskId;
     if (execRes.timedOut) throw new Error(`Codex Cloud submission timed out after ${timeoutMs} ms.`);
     if (execRes.code !== 0) {
       throw new Error(
@@ -102,7 +104,14 @@ export class CodexCloudAdapter implements VendorAdapter {
       );
     }
     if (!taskId) throw new Error("Codex Cloud did not return a task ID after submission.");
+    return taskId;
+  }
 
+  async runTurn(ctx: TurnContext): Promise<TurnResult> {
+    const timeoutMs = positiveDuration(process.env.CODEX_CLOUD_TIMEOUT_MS, 1800000);
+    const taskId = ctx.resumeRemoteTask ? ctx.session.remoteTaskId : await this.submit(ctx, timeoutMs);
+    if (ctx.signal.aborted) return { stopReason: "cancelled", remoteTaskId: taskId };
+    if (!taskId) throw new Error("Codex Cloud task ID is required to resume.");
     const status = await this.waitForCompletion(ctx, taskId, timeoutMs);
     if (!status || ctx.signal.aborted) return { stopReason: "cancelled", remoteTaskId: taskId };
 
@@ -140,7 +149,7 @@ export class CodexCloudAdapter implements VendorAdapter {
     }
 
     const parts = [
-      execRes.stdout.trim() || `Codex Cloud task completed.`,
+      "Codex Cloud task completed.",
       "",
       `- **Codex Cloud Task**: \`${taskId}\``,
       ...(applyNote ? [`- **Local Worktree Sync**: ${applyNote}`] : []),
@@ -182,9 +191,6 @@ export class CodexCloudAdapter implements VendorAdapter {
     if (!ctx.signal.aborted) throw new Error(`Codex Cloud task ${taskId} timed out after ${timeoutMs} ms.`);
   }
 }
-import { setTimeout as sleep } from "node:timers/promises";
-import { stripVTControlCharacters } from "node:util";
-
 function positiveDuration(value: string | undefined, fallback: number): number {
   const ms = Number(value);
   return Number.isFinite(ms) && ms >= 1 ? ms : fallback;

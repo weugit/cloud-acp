@@ -88,3 +88,16 @@ test("Codex reports remote failure and polling timeout without diff or apply", a
     assert.ok(calls.slice(1).every((call) => call === "status"));
   }
 });
+
+test("Codex resumes by querying the saved task without a new environment or submit", async (t) => {
+  configure(t, { CODEX_CLOUD_ENV_ID: undefined });
+  const ctx = turnContext("codex-cloud", { remoteTaskId: taskId });
+  ctx.resumeRemoteTask = true;
+  const calls: string[][] = [];
+  const adapter = new CodexCloudAdapter(async (_bin, args) => {
+    calls.push(args);
+    return args[1] === "status" ? commandResult("[APPLIED] Review", 1) : commandResult("");
+  });
+  assert.equal((await adapter.runTurn(ctx)).remoteTaskId, taskId);
+  assert.deepEqual(calls, [["cloud", "status", taskId], ["cloud", "diff", taskId]]);
+});

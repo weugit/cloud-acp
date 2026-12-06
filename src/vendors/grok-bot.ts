@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
+import { remoteSubmissionHttpError } from "../core/types.js";
 import { hydrateBranchIntoWorktree, inspectGitRepo } from "../core/worktree.js";
 
 /**
@@ -16,7 +17,7 @@ export class GrokBotAdapter implements VendorAdapter {
     resumeSession: true,
     supportsStreamingThought: true,
     supportsWorktreeHydration: true,
-    supportsFollowUp: true,
+    supportsFollowUp: false,
   };
 
   private get webhookUrl(): string {
@@ -44,51 +45,27 @@ export class GrokBotAdapter implements VendorAdapter {
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
-    if (!this.webhookUrl) {
-      throw new Error("GROK_BOT_WEBHOOK_URL is not configured.");
-    }
-    const taskId = `gb-${crypto.randomUUID().slice(0, 10)}`;
+    const taskId = ctx.resumeRemoteTask
+      ? ctx.session.remoteTaskId
+      : `gb-${crypto.randomUUID().slice(0, 10)}`;
+    if (!taskId) throw new Error("Grok Bot task ID is required to resume.");
     const gitInfo = await inspectGitRepo(ctx.session.cwd);
     const callbackUrl = ctx.webhookBaseUrl
       ? `${ctx.webhookBaseUrl}/callback/${encodeURIComponent(taskId)}`
       : undefined;
 
-    await ctx.emit.title(`Grok Bot: ${ctx.promptText.slice(0, 48)}`);
-    await ctx.emit.thought(`[grok-bot] Triggering Grok Bot webhook for task ${taskId}...\n`);
-
-    const body = JSON.stringify({
-      taskId,
-      sessionId: ctx.session.sessionId,
-      prompt: ctx.promptText,
-      repo: gitInfo.ownerRepo,
-      branch: gitInfo.branch,
-      callbackUrl,
-    });
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "User-Agent": "cloud-acp/0.1.0",
-    };
-    const secret = process.env.GROK_BOT_WEBHOOK_SECRET?.trim();
-    if (secret) {
-      headers["X-Webhook-Signature"] = crypto
-        .createHmac("sha256", secret)
-        .update(body)
-        .digest("hex");
+    let immediateText = "";
+    if (!ctx.resumeRemoteTask) {
+      const body = JSON.stringify({
+        taskId,
+        sessionId: ctx.session.sessionId,
+        prompt: ctx.promptText,
+        repo: gitInfo.ownerRepo,
+        branch: gitInfo.branch,
+        callbackUrl,
+      });
+      immediateText = await this.dispatch(ctx, taskId, body);
     }
-
-    const res = await fetch(this.webhookUrl, {
-      method: "POST",
-      headers,
-      body,
-      signal: ctx.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Grok Bot webhook failed (HTTP ${res.status}): ${await res.text()}`);
-    }
-
-    const immediateText = await res.text();
-    await ctx.updateSession({ remoteTaskId: taskId });
 
     // If local webhook server is running, wait for Grok Bot's async callback
     if (ctx.waitForWebhook) {
@@ -118,7 +95,10 @@ export class GrokBotAdapter implements VendorAdapter {
         );
         return { stopReason: "end_turn", remoteTaskId: taskId, remoteBranch: cb.branch, remoteUrl: cb.prUrl };
       }
+      if (ctx.signal.aborted) return { stopReason: "cancelled", remoteTaskId: taskId };
+      if (ctx.beforeRemoteSubmit) throw new Error(`Grok Bot task ${taskId} callback timed out after ${timeoutMs} ms.`);
     }
+    if (ctx.resumeRemoteTask) throw new Error(`Enable callbacks to check Grok Bot task ${taskId}.`);
 
     await ctx.emit.message(
       [
@@ -127,5 +107,25 @@ export class GrokBotAdapter implements VendorAdapter {
       ].join("\n")
     );
     return { stopReason: "end_turn", remoteTaskId: taskId };
+  }
+
+  private async dispatch(ctx: TurnContext, taskId: string, body: string): Promise<string> {
+    const url = this.webhookUrl;
+    if (!url) throw new Error("GROK_BOT_WEBHOOK_URL is not configured.");
+    await ctx.emit.title(`Grok Bot: ${ctx.promptText.slice(0, 48)}`);
+    await ctx.emit.thought(`[grok-bot] Triggering Grok Bot webhook for task ${taskId}...\n`);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "User-Agent": "cloud-acp/0.1.0",
+    };
+    const secret = process.env.GROK_BOT_WEBHOOK_SECRET?.trim();
+    if (secret) headers["X-Webhook-Signature"] = crypto.createHmac("sha256", secret).update(body).digest("hex");
+    await ctx.beforeRemoteSubmit?.();
+    const res = await fetch(url, { method: "POST", headers, body, signal: ctx.signal });
+    if (!res.ok) {
+      throw remoteSubmissionHttpError(res.status, `Grok Bot webhook failed (HTTP ${res.status}): ${await res.text()}`);
+    }
+    await ctx.updateSession({ remoteTaskId: taskId });
+    return res.text();
   }
 }

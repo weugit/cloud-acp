@@ -56,6 +56,9 @@ export class AntigravityCloudAdapter implements VendorAdapter {
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
+    if (ctx.resumeRemoteTask) {
+      throw new Error(`Open Antigravity conversation ${ctx.session.remoteTaskId} in Antigravity to check its status.`);
+    }
     const project = this.projectId;
     if (!project) {
       throw new Error("ANTIGRAVITY_PROJECT must contain the remote project ID.");
@@ -82,6 +85,7 @@ export class AntigravityCloudAdapter implements VendorAdapter {
     let detectedBranch = ctx.session.remoteBranch;
     const rawFallbackLines: string[] = [];
 
+    await ctx.beforeRemoteSubmit?.();
     const res = await this.run(this.bin, args, {
       cwd: ctx.session.cwd,
       signal: ctx.signal,

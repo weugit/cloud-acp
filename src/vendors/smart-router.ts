@@ -1,11 +1,25 @@
+import { createHash } from "node:crypto";
 import { SessionLedger } from "../core/ledger.js";
+import { RemoteSubmissionRejected } from "../core/types.js";
 import type {
   ModelChoice,
+  SessionRecord,
   TurnContext,
   TurnResult,
   VendorAdapter,
   VendorId,
 } from "../core/types.js";
+
+type RemoteFields = Pick<SessionRecord, "remoteTaskId" | "remoteBranch" | "remoteUrl">;
+type RoutedTask = RemoteFields & { vendor: VendorId; metadata: SessionRecord["metadata"] };
+
+function remoteFields(task?: RemoteFields): RemoteFields {
+  return {
+    remoteTaskId: task?.remoteTaskId,
+    remoteBranch: task?.remoteBranch,
+    remoteUrl: task?.remoteUrl,
+  };
+}
 
 /**
  * Virtual Meta-Provider: Quota-Aware & Intent-Aware Multi-Cloud Smart Router.
@@ -67,7 +81,17 @@ export class SmartRouterAdapter implements VendorAdapter {
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
-    const ordered = await this.rankCandidates(ctx.promptText, ctx.session.model);
+    const promptKey = createHash("sha256").update(ctx.promptText).digest("hex");
+    const pending = { ...(ctx.session.metadata.routedPending as Record<string, RoutedTask> | undefined) };
+    const retry = pending[promptKey];
+    const previous = ctx.session.metadata.routedRemote as RoutedTask | undefined;
+    if (retry && !retry.remoteTaskId) {
+      throw new Error(`Cannot verify the previous submission to ${retry.vendor}: no remote task ID was returned. Check that backend before submitting again.`);
+    }
+    if (retry && !this.candidates.has(retry.vendor)) {
+      throw new Error(`Backend ${retry.vendor} is unavailable for pending task ${retry.remoteTaskId}.`);
+    }
+    const ordered = retry ? [retry.vendor] : await this.rankCandidates(ctx.promptText, ctx.session.model);
     if (ordered.length === 0) {
       throw new Error(
         "Smart Router found no healthy cloud vendor. Run `cloud-acp doctor` to verify credentials."
@@ -86,23 +110,70 @@ export class SmartRouterAdapter implements VendorAdapter {
         `[smart-router] Routing turn to \`${targetId}\` (strategy: ${ctx.session.model})...\n`
       );
 
-      try {
-        const routedSession = {
-          ...ctx.session,
-          model: adapter.defaultModel(),
+      const binding = retry ?? (previous?.vendor === targetId && adapter.capabilities.supportsFollowUp ? previous : undefined);
+      const routedSession: SessionRecord = {
+        ...ctx.session,
+        ...remoteFields(binding),
+        vendor: targetId,
+        model: adapter.defaultModel(),
+        metadata: { ...binding?.metadata },
+      };
+      let submitting = Boolean(retry);
+      let accepted = Boolean(retry);
+      const checkpoint = async (finished: boolean) => {
+        const task: RoutedTask = {
+          ...remoteFields(routedSession),
+          vendor: targetId,
+          metadata: routedSession.metadata,
         };
+        if (finished) delete pending[promptKey];
+        else if (submitting) pending[promptKey] = task;
+        const bind = finished || accepted;
+        await ctx.updateSession({
+          ...(bind ? remoteFields(task) : {}),
+          metadata: {
+            ...(bind ? { routedRemote: task, lastRoutedVendor: targetId } : {}),
+            routedPending: { ...pending },
+          },
+        });
+      };
+
+      try {
         const result = await adapter.runTurn({
           ...ctx,
           session: routedSession,
+          resumeRemoteTask: Boolean(retry),
+          beforeRemoteSubmit: async () => {
+            submitting = true;
+            await checkpoint(false);
+          },
+          updateSession: async (patch) => {
+            Object.assign(routedSession, { ...patch, metadata: { ...routedSession.metadata, ...patch.metadata } });
+            if (patch.remoteTaskId) {
+              accepted = true;
+              submitting = true;
+            }
+            await checkpoint(false);
+            return routedSession;
+          },
         });
-        await ctx.updateSession({
-          remoteTaskId: result.remoteTaskId,
-          remoteBranch: result.remoteBranch,
-          remoteUrl: result.remoteUrl,
-          metadata: { lastRoutedVendor: targetId },
-        });
-        return result;
+        routedSession.remoteTaskId = result.remoteTaskId ?? routedSession.remoteTaskId;
+        routedSession.remoteBranch = result.remoteBranch ?? routedSession.remoteBranch;
+        routedSession.remoteUrl = result.remoteUrl ?? routedSession.remoteUrl;
+        if (result.remoteTaskId) {
+          accepted = true;
+          submitting = true;
+        }
+        await checkpoint(result.stopReason !== "cancelled");
+        return { ...result, ...remoteFields(routedSession) };
       } catch (err) {
+        if (accepted || (submitting && !(err instanceof RemoteSubmissionRejected))) throw err;
+        if (submitting) {
+          delete pending[promptKey];
+          submitting = false;
+          await checkpoint(false);
+        }
+        if (ctx.signal.aborted) return { stopReason: "cancelled" };
         const msg = err instanceof Error ? err.message : String(err);
         errors.push(`${targetId}: ${msg}`);
         const isQuota = /429|quota|rate.?limit|limit exceeded|insufficient/i.test(msg);

@@ -348,23 +348,20 @@ export function createCloudAcpApp(options: AcpServerOptions): AgentApp {
     if (!record || record.vendor !== vendor.id) {
       throw RequestError.resourceNotFound(params.sessionId);
     }
+    if (activeTurns.has(record.sessionId)) {
+      throw RequestError.invalidParams("A turn is already running in this session.");
+    }
 
     const promptText = extractPromptText(params.prompt);
     const turnController = new AbortController();
     const onParentAbort = () => turnController.abort();
+    if (signal.aborted) onParentAbort();
     signal.addEventListener("abort", onParentAbort, { once: true });
     activeTurns.set(record.sessionId, turnController);
 
     const turnMessageId = `msg-${crypto.randomUUID().slice(0, 12)}`;
     const thoughtMessageId = `thought-${crypto.randomUUID().slice(0, 12)}`;
     let emittedAnyMessage = false;
-
-    await ledger.appendEvent({
-      ts: new Date().toISOString(),
-      sessionId: record.sessionId,
-      type: "turn_started",
-      payload: { prompt: promptText, model: record.model },
-    });
 
     let currentSession = record;
 
@@ -420,6 +417,12 @@ export function createCloudAcpApp(options: AcpServerOptions): AgentApp {
     };
 
     try {
+      await ledger.appendEvent({
+        ts: new Date().toISOString(),
+        sessionId: record.sessionId,
+        type: "turn_started",
+        payload: { prompt: promptText, model: record.model },
+      });
       const result = await vendor.runTurn({
         session: currentSession,
         promptText,
@@ -498,7 +501,7 @@ export function createCloudAcpApp(options: AcpServerOptions): AgentApp {
       await emit.message(`[${vendor.displayName} Error]\n${msg}`);
       return { stopReason: "end_turn" as const };
     } finally {
-      activeTurns.delete(record.sessionId);
+      if (activeTurns.get(record.sessionId) === turnController) activeTurns.delete(record.sessionId);
       signal.removeEventListener("abort", onParentAbort);
     }
   });

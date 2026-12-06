@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.env
+.t3-artifacts/
+.cloud-acp/
+*.log

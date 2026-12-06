@@ -1,0 +1,46 @@
+# DeepSeek Harness (DSH) Out-of-Process ACP Subagent Configuration
+# Plugs `cloud-acp` directly into `@deepseek-ai/dsh-subagent-acp`!
+# Place in your DSH profile / patch YAML.
+
+plugins:
+  - id: subagent-cursor-cloud
+    name: '@deepseek-ai/dsh-subagent-acp'
+    config:
+      providerName: cursor-cloud
+      command: node
+      args:
+        - /absolute/path/to/cloud-acp/dist/src/cli.js
+        - --vendor
+        - cursor-cloud
+      permission: allow
+      env:
+        CURSOR_API_KEY: !!js process.env.CURSOR_API_KEY
+
+  - id: subagent-gemini-web
+    name: '@deepseek-ai/dsh-subagent-acp'
+    config:
+      providerName: gemini-web
+      command: node
+      args:
+        - /absolute/path/to/cloud-acp/dist/src/cli.js
+        - --vendor
+        - gemini-web
+      permission: allow
+      env:
+        GEMINI_WEB_SMTP_USER: !!js process.env.GEMINI_WEB_SMTP_USER
+        GEMINI_WEB_SMTP_PASS: !!js process.env.GEMINI_WEB_SMTP_PASS
+        GEMINI_WEB_TO_EMAIL: !!js process.env.GEMINI_WEB_TO_EMAIL
+
+  - id: subagent-smart-cloud
+    name: '@deepseek-ai/dsh-subagent-acp'
+    config:
+      providerName: smart-cloud
+      command: node
+      args:
+        - /absolute/path/to/cloud-acp/dist/src/cli.js
+        - --vendor
+        - smart-router
+      permission: allow
+      env:
+        CURSOR_API_KEY: !!js process.env.CURSOR_API_KEY
+        OPENHANDS_API_KEY: !!js process.env.OPENHANDS_API_KEY

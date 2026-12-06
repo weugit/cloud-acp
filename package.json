@@ -1,0 +1,37 @@
+{
+  "name": "@weugit/cloud-acp",
+  "version": "0.1.0",
+  "description": "Unified Agent Client Protocol (ACP) adapter bridging Cursor Cloud, Codex Cloud, Kiro Cloud, Antigravity Remote, Gemini Web (Email + T3 MCP), OpenHands Cloud, Grok Bot, and Smart Router into T3 Code, DeepSeek Harness, Orca, OpenHands, and Zed.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "cloud-acp": "./dist/src/cli.js"
+  },
+  "main": "./dist/src/cli.js",
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    ".env.example"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "dev": "tsx src/cli.ts",
+    "start": "node dist/src/cli.js",
+    "test": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.1",
+    "nodemailer": "^10.6.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/nodemailer": "^7.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

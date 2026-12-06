@@ -52,6 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/weugit/cloud-acp/main/install.sh | 
 
 1. **支持一键跳浏览器 OAuth 的三家（直接复用你已有的订阅额度）**：
    - **Codex Cloud** / **Kiro Cloud** / **Antigravity Remote**：在页面点击「一键跳转浏览器登录」，后台自动拉起对应 CLI 的官方浏览器登录流程，授权后即刻就绪。
+   - 登录按钮从启动环境的绝对 PATH 目录查找对应 CLI，也可用 `CODEX_CLI_BIN`、`KIRO_CLI_BIN` 或 `AGY_CLI_BIN` 指定可执行文件的绝对路径。Windows 支持原生 `.exe` 及能验证包入口的 npm 全局 `.cmd` 启动脚本。若使用自定义批处理包装器，请将对应变量改为原生 `.exe` 的绝对路径。
 2. **官方页面直达 + 一次粘贴永久保存的四家**：
    - **Cursor Cloud**：点「打开 Cursor 登录/密钥页 ↗」生成 Key 后粘贴保存。
    - **Gemini 网页版**：点「打开 Google 应用专用密码页 ↗」生成 16 位 Gmail 应用专用密码，填入你的 Gmail 地址后保存（**100% 走官方邮件计划任务，不抓 Cookie、零封号风险**）。

@@ -3,40 +3,11 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import { isManagedCredentialKey, loadCredentialsSync, maskSecret, saveCredentials } from "../core/credentials.js";
 import { SessionLedger } from "../core/ledger.js";
-import { runCommand } from "../core/subprocess.js";
-import type { VendorId } from "../core/types.js";
 import { ALL_VENDOR_IDS, createAllVendors } from "../vendors/index.js";
+import { isCliLoginVendor, runCliLogin } from "./cli-login.js";
 
 const GITHUB_RELEASE_TGZ =
   "https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz";
-
-interface OAuthAction {
-  vendor: VendorId;
-  label: string;
-  command: string;
-  args: string[];
-}
-
-const CLI_OAUTH_ACTIONS: Record<string, OAuthAction> = {
-  "codex-cloud": {
-    vendor: "codex-cloud",
-    label: "浏览器登录 OpenAI Codex CLI",
-    command: process.env.CODEX_CLI_BIN || "codex",
-    args: ["login"],
-  },
-  "kiro-cloud": {
-    vendor: "kiro-cloud",
-    label: "浏览器登录 AWS Kiro CLI",
-    command: process.env.KIRO_CLI_BIN || "kiro-cli",
-    args: ["login"],
-  },
-  "antigravity-cloud": {
-    vendor: "antigravity-cloud",
-    label: "浏览器登录 Google Antigravity CLI",
-    command: process.env.AGY_CLI_BIN || "agy",
-    args: ["login"],
-  },
-};
 
 export function openInBrowser(url: string): void {
   const manualHint = () => process.stderr.write("无法自动打开浏览器。请重新运行 cloud-acp setup --no-browser 获取手动打开链接。\n");
@@ -144,18 +115,14 @@ export async function startSetupServer(options: Pick<SetupServerOptions, "focusV
 
     if (req.method === "POST" && pathname === "/api/cli-login") {
       const body = await readJsonBody(req);
-      const vendor = String(body?.vendor || "");
-      const action = CLI_OAUTH_ACTIONS[vendor];
-      if (!action) {
+      const vendor = typeof body?.vendor === "string" ? body.vendor : "";
+      if (!isCliLoginVendor(vendor)) {
         res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ ok: false, error: `Unsupported CLI login vendor: ${vendor}` }));
         return;
       }
       try {
-        const result = await runCommand(action.command, action.args, {
-          shell: process.platform === "win32" && !action.command.toLowerCase().endsWith(".exe"),
-          timeoutMs: 180000,
-        });
+        const result = await runCliLogin(vendor);
         res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
         res.end(
           JSON.stringify({
@@ -169,7 +136,7 @@ export async function startSetupServer(options: Pick<SetupServerOptions, "focusV
         res.end(
           JSON.stringify({
             ok: false,
-            error: `无法启动 ${action.command}，请确认已安装对应 CLI：${String(err)}`,
+            error: err instanceof Error ? err.message : String(err),
           })
         );
       }

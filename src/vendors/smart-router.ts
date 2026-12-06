@@ -70,11 +70,10 @@ export class SmartRouterAdapter implements VendorAdapter {
   }
 
   async healthCheck(): Promise<{ ok: boolean; details: string }> {
-    const ready: string[] = [];
-    for (const [id, adapter] of this.candidates.entries()) {
-      const h = await adapter.healthCheck();
-      if (h.ok) ready.push(id);
-    }
+    const checks = await Promise.all([...this.candidates].map(async ([id, adapter]) =>
+      (await adapter.healthCheck()).ok ? id : undefined
+    ));
+    const ready = checks.filter((id) => id !== undefined);
     return ready.length > 0
       ? { ok: true, details: `Smart Router ready with healthy backends: ${ready.join(", ")}` }
       : { ok: false, details: "No healthy underlying cloud vendors configured yet." };

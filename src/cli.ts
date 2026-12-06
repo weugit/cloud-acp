@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { Readable, Writable } from "node:stream";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
 import { createCloudAcpApp } from "./acp/server.js";
 import { hydrateEnvFromCredentials } from "./core/credentials.js";
@@ -11,11 +14,19 @@ import { LocalWebhookServer } from "./core/webhook-server.js";
 import { runVisualSetupServer } from "./setup/web-ui.js";
 import { ALL_VENDOR_IDS, createAllVendors, resolveVendor } from "./vendors/index.js";
 
+const isBuilt = existsSync(new URL("../../package.json", import.meta.url));
+const packageRoot = new URL(isBuilt ? "../../" : "../", import.meta.url);
+const version: string = JSON.parse(readFileSync(new URL("package.json", packageRoot), "utf8")).version;
+const releasePage = "https://github.com/weugit/cloud-acp/releases/latest";
+const portable = path.dirname(process.execPath) === path.resolve(fileURLToPath(packageRoot)) &&
+  existsSync(new URL("registry.cjs", packageRoot));
+
 function parseArgs(argv: string[]): {
   command: string;
   vendor?: string;
   webhookPort?: number;
   login: boolean;
+  returnToClient: boolean;
   noBrowser: boolean;
   help: boolean;
 } {
@@ -23,6 +34,7 @@ function parseArgs(argv: string[]): {
   let vendor: string | undefined;
   let webhookPort: number | undefined;
   let login = false;
+  let returnToClient = false;
   let noBrowser = false;
   let help = false;
 
@@ -33,6 +45,7 @@ function parseArgs(argv: string[]): {
       help = true;
     } else if (arg === "--login" || arg === "login" || arg === "setup") {
       login = true;
+      if (arg === "--login") returnToClient = true;
     } else if (arg === "--no-browser") {
       noBrowser = true;
     } else if (arg === "--vendor" || arg === "-v") {
@@ -52,7 +65,7 @@ function parseArgs(argv: string[]): {
     command = positional[0];
   }
 
-  return { command, vendor, webhookPort, login, noBrowser, help };
+  return { command, vendor, webhookPort, login, returnToClient, noBrowser, help };
 }
 
 function printHelp(): void {
@@ -71,18 +84,19 @@ function printHelp(): void {
       "",
       `Vendors: ${ALL_VENDOR_IDS.join(", ")}`,
       "",
-      "Zero-download T3 Code install (Settings -> Providers -> Local ACP command):",
-      "  Executable: npx",
-      `  Arguments:  -y`,
-      `              ${GITHUB_RELEASE_TGZ}`,
-      "              --vendor",
-      "              smart-router",
+      `Portable releases: ${releasePage}`,
+      "T3 local ACP command: use the absolute path to the bundled Node executable.",
+      "Arguments: the absolute path to dist/src/cli.js, then --vendor and smart-router.",
       "",
     ].join("\n")
   );
 }
 
 async function runSelfUpgrade(): Promise<void> {
+  if (portable) {
+    process.stdout.write(`便携版升级请下载新版并解压到新目录，再更新 ACP 提供方路径。\n${releasePage}\n`);
+    return;
+  }
   const { program, args, shell } = await buildSelfUpgradeCommand();
   process.stdout.write(`正在从 GitHub Releases 拉取最新版 cloud-acp...\n  ${GITHUB_RELEASE_TGZ}\n\n`);
   const res = await runCommand(program, args, {
@@ -112,6 +126,7 @@ async function main(): Promise<void> {
     await runVisualSetupServer({
       focusVendor: args.vendor || process.env.CLOUD_ACP_VENDOR || "smart-router",
       openBrowser: !args.noBrowser,
+      returnToClient: args.returnToClient,
     });
     return;
   }
@@ -174,7 +189,7 @@ async function main(): Promise<void> {
     await webhookServer.start();
   }
 
-  const app = createCloudAcpApp({ vendor, ledger, webhookServer });
+  const app = createCloudAcpApp({ vendor, ledger, webhookServer, version });
 
   const output = Writable.toWeb(process.stdout) as WritableStream<Uint8Array>;
   const input = Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>;

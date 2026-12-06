@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import { isBinaryAvailable, runCommand } from "../core/subprocess.js";
+import { runCommand } from "../core/subprocess.js";
 import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
 import { shouldHydrateWorktree } from "../core/worktree.js";
+import { runVendorCli } from "../setup/cli-login.js";
 
 /**
  * OpenAI Codex Cloud ACP adapter wrapping `codex cloud exec / diff / apply`.
@@ -23,7 +24,8 @@ export class CodexCloudAdapter implements VendorAdapter {
     supportsFollowUp: false,
   };
 
-  constructor(private readonly run: typeof runCommand = runCommand) {}
+  constructor(private readonly run: typeof runCommand = (_bin, args, options) =>
+    runVendorCli("codex-cloud", args, options)) {}
 
   private get bin(): string {
     return process.env.CODEX_CLI_BIN || "codex";
@@ -46,13 +48,19 @@ export class CodexCloudAdapter implements VendorAdapter {
   }
 
   async healthCheck(): Promise<{ ok: boolean; details: string }> {
-    if (!process.env.CODEX_CLOUD_ENV_ID?.trim()) {
+    const envId = process.env.CODEX_CLOUD_ENV_ID?.trim();
+    if (!envId) {
       return { ok: false, details: "Set CODEX_CLOUD_ENV_ID to provide the required --env value." };
     }
-    const ok = await isBinaryAvailable(this.bin);
-    return ok
-      ? { ok: true, details: `Found \`${this.bin}\` CLI in PATH.` }
-      : { ok: false, details: `\`${this.bin}\` not found in PATH. Install OpenAI Codex CLI first.` };
+    try {
+      const result = await this.run(this.bin, ["cloud", "list", "--env", envId, "--limit", "1", "--json"],
+        { timeoutMs: 8000 });
+      return result.code === 0 && !result.timedOut
+        ? { ok: true, details: "Codex Cloud responded to the task-list request." }
+        : { ok: false, details: "Codex Cloud request failed. Check sign-in, network and CODEX_CLOUD_ENV_ID." };
+    } catch {
+      return { ok: false, details: "Install Codex CLI or configure CODEX_CLI_BIN." };
+    }
   }
 
   private async submit(ctx: TurnContext, timeoutMs: number): Promise<string | undefined> {

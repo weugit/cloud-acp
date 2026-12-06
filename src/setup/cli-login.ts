@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { runCommand } from "../core/subprocess.js";
+import { Readable, Writable } from "node:stream";
+import { client, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import { runCommand, type RunCommandResult } from "../core/subprocess.js";
 
 const actions = {
   "codex-cloud": { name: "codex", envKey: "CODEX_CLI_BIN" },
@@ -14,6 +17,12 @@ type CliLoginVendor = keyof typeof actions;
 export function isCliLoginVendor(vendor: string): vendor is CliLoginVendor {
   return Object.hasOwn(actions, vendor);
 }
+
+type CliOptions = {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  run?: typeof runCommand;
+};
 
 async function executable(file: string): Promise<string | undefined> {
   try {
@@ -56,11 +65,7 @@ async function npmShimEntry(shim: string, name: string): Promise<string | undefi
   }
 }
 
-export async function runCliLogin(vendor: CliLoginVendor, options: {
-  env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-  run?: typeof runCommand;
-} = {}) {
+async function resolveVendorCli(vendor: CliLoginVendor, options: CliOptions): Promise<[string, ...string[]]> {
   const { name, envKey } = actions[vendor];
   const env = options.env ?? process.env;
   const windows = (options.platform ?? process.platform) === "win32";
@@ -81,18 +86,63 @@ export async function runCliLogin(vendor: CliLoginVendor, options: {
     }
   }
 
-  const run = options.run ?? runCommand;
-  const launchOptions = { shell: false, timeoutMs: 180000 };
   for (const candidate of candidates) {
     if (windows && path.basename(candidate).toLowerCase() === `${name}.cmd`) {
       const entry = await npmShimEntry(candidate, name);
       if (!entry) continue;
-      if (/\.exe$/i.test(entry)) return run(entry, ["login"], launchOptions);
-      return run(process.execPath, [entry, "login"], launchOptions);
+      if (/\.exe$/i.test(entry)) return [entry];
+      return [process.execPath, entry];
     }
     if (windows && !/\.exe$/i.test(candidate)) continue;
     const program = await executable(candidate);
-    if (program && (!windows || /\.exe$/i.test(program))) return run(program, ["login"], launchOptions);
+    if (program && (!windows || /\.exe$/i.test(program))) return [program];
   }
-  throw new Error(`无法解析 ${name} 的登录入口。请安装对应 CLI，或在启动环境中将 ${envKey} 设为受信任的可执行文件绝对路径。`);
+  throw new Error(`无法解析 ${name} 的启动入口。请安装对应 CLI，或在启动环境中将 ${envKey} 设为受信任的可执行文件绝对路径。`);
+}
+
+export async function runVendorCli(
+  vendor: CliLoginVendor,
+  args: string[],
+  launchOptions: Parameters<typeof runCommand>[2],
+  options: CliOptions = {},
+) {
+  const [program, ...prefix] = await resolveVendorCli(vendor, options);
+  return (options.run ?? runCommand)(program, [...prefix, ...args], { ...launchOptions, shell: false });
+}
+
+export async function runCliLogin(vendor: CliLoginVendor, options: CliOptions & {
+  signal?: AbortSignal;
+} = {}): Promise<RunCommandResult> {
+  const launchOptions = { timeoutMs: 180000, ...(options.signal ? { signal: options.signal } : {}) };
+  if (vendor !== "antigravity-cloud") return runVendorCli(vendor, ["login"], launchOptions, options);
+
+  // The upstream `acp --login` asks for a code on stdin. Its ACP browser method waits for OAuth.
+  const [program, ...prefix] = await resolveVendorCli(vendor, options);
+  const timeout = AbortSignal.timeout(launchOptions.timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const child = spawn(program, [...prefix, "acp"], {
+    stdio: ["pipe", "pipe", "ignore"], shell: false, windowsHide: true, signal, env: options.env,
+  });
+  let spawnError: Error | undefined;
+  child.on("error", (error) => { spawnError = error; });
+  const stream = ndJsonStream(
+    Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+    Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>
+  );
+  const methodId = "oauth-personal";
+  try {
+    await client().connectWith(stream, async (connection) => {
+      const init = await connection.request("initialize", { protocolVersion: PROTOCOL_VERSION });
+      if (!init.authMethods?.some((method) => method.id === methodId)) {
+        throw new Error("Antigravity CLI did not advertise Google browser login.");
+      }
+      await connection.request("authenticate", { methodId });
+    });
+    return { code: 0, stdout: "", stderr: "", timedOut: false, aborted: false };
+  } catch (error) {
+    if (!signal.aborted) throw spawnError ?? error;
+    return { code: null, stdout: "", stderr: "", timedOut: timeout.aborted, aborted: Boolean(options.signal?.aborted) };
+  } finally {
+    child.kill();
+  }
 }

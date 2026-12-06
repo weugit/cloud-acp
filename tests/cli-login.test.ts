@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { runCommand } from "../src/core/subprocess.js";
-import { isCliLoginVendor, runCliLogin } from "../src/setup/cli-login.js";
+import { isCliLoginVendor, runCliLogin, runVendorCli } from "../src/setup/cli-login.js";
 
 async function fixture(t: TestContext) {
   const workspaceTmp = path.resolve("tmp");
@@ -54,8 +54,39 @@ test("Windows CLI login resolves a global npm shim with a native entry without r
   const shim = path.join(directory, "agy.cmd");
   await fs.writeFile(shim, '"%dp0%\\node_modules\\agy\\agy.exe"  %*\r\n');
 
-  await runCliLogin("antigravity-cloud", { platform: "win32", env: { AGY_CLI_BIN: shim }, run });
-  assert.deepEqual(calls, [[await fs.realpath(exe), ["login"], { shell: false, timeoutMs: 180000 }]]);
+  await runVendorCli("antigravity-cloud", ["usage", "--json"], { timeoutMs: 8000 },
+    { platform: "win32", env: { AGY_CLI_BIN: shim }, run });
+  assert.deepEqual(calls, [[await fs.realpath(exe), ["usage", "--json"], { shell: false, timeoutMs: 8000 }]]);
+});
+
+test("Antigravity opens the official Google browser method through ACP", async (t) => {
+  const { directory } = await fixture(t);
+  const root = path.join(directory, "node_modules", "agy");
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "agy", bin: "agy.cjs" }));
+  await fs.writeFile(path.join(root, "agy.cjs"), `
+    const assert = require("node:assert/strict");
+    assert.deepEqual(process.argv.slice(2), ["acp"]);
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      const result = method === "initialize" ? {
+        protocolVersion: 1,
+        authMethods: [{ id: "oauth-personal", name: "Sign in with Google" }],
+      } : {};
+      if (method !== "initialize") {
+        assert.equal(method, "authenticate");
+        assert.equal(params.methodId, "oauth-personal");
+      }
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+    });
+  `, { mode: 0o700 });
+  const shim = path.join(directory, "agy.cmd");
+  await fs.writeFile(shim, 'SET "_prog=node"\r\n"%_prog%" "%dp0%\\node_modules\\agy\\agy.cjs" %*\r\n');
+  const result = await runCliLogin("antigravity-cloud", {
+    platform: "win32",
+    env: { ...process.env, AGY_CLI_BIN: shim },
+  });
+  assert.equal(result.code, 0);
 });
 
 test("CLI login rejects unsupported vendors, missing entries and arbitrary wrappers", async (t) => {

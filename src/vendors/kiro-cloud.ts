@@ -1,6 +1,6 @@
-import { isBinaryAvailable, runCommand } from "../core/subprocess.js";
 import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
 import { hydrateBranchIntoWorktree, inspectGitRepo } from "../core/worktree.js";
+import { runVendorCli } from "../setup/cli-login.js";
 
 /**
  * AWS Kiro Cloud Sessions ACP adapter wrapping `kiro-cli chat --v3 --no-interactive --cloud`.
@@ -39,10 +39,15 @@ export class KiroCloudAdapter implements VendorAdapter {
   }
 
   async healthCheck(): Promise<{ ok: boolean; details: string }> {
-    const ok = await isBinaryAvailable(this.bin);
-    return ok
-      ? { ok: true, details: `Found \`${this.bin}\` CLI in PATH.` }
-      : { ok: false, details: `\`${this.bin}\` not found in PATH. Install AWS Kiro CLI first.` };
+    try {
+      const result = await runVendorCli("kiro-cloud", ["whoami", "--format", "json"], { timeoutMs: 8000 });
+      const ready = result.code === 0 && !result.timedOut && !/not logged in|not authenticated/i.test(result.stdout);
+      return ready
+        ? { ok: true, details: "Kiro CLI reports an active login session." }
+        : { ok: false, details: "Kiro CLI has no active login session." };
+    } catch {
+      return { ok: false, details: "Install Kiro CLI or configure KIRO_CLI_BIN." };
+    }
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
@@ -71,7 +76,7 @@ export class KiroCloudAdapter implements VendorAdapter {
       args.push("--model", ctx.session.model);
     }
     await ctx.beforeRemoteSubmit?.();
-    const res = await runCommand(this.bin, args, {
+    const res = await runVendorCli("kiro-cloud", args, {
       cwd: ctx.session.cwd,
       stdin: ctx.promptText,
       signal: ctx.signal,

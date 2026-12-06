@@ -13,9 +13,11 @@ import { Logger } from "../core/logger.js";
 import type { ModelChoice, SessionRecord, VendorAdapter } from "../core/types.js";
 import { LocalWebhookServer } from "../core/webhook-server.js";
 import { inspectGitRepo } from "../core/worktree.js";
+import { isCliLoginVendor } from "../setup/cli-login.js";
 
 export interface AcpServerOptions {
   vendor: VendorAdapter;
+  version?: string;
   ledger?: SessionLedger;
   webhookServer?: LocalWebhookServer;
   allowedModels?: string[];
@@ -79,8 +81,7 @@ function buildConfigOptions(models: ModelChoice[], currentModel: string): Sessio
 /**
  * Creates a fully compliant ACP v1 AgentApp powered by the official @agentclientprotocol/sdk.
  * - Pure stdout protocol transport (zero stray logs).
- * - Advertises native ACP terminal/browser Sign-in (`--login`) so clicking "Sign in" in
- *   T3 Code automatically opens the visual browser login dashboard!
+ * - Exposes terminal/browser sign-in for OAuth-enabled backends and Smart Router.
  * - Prevents T3 Windows async delegate_task hang (Issue #39823) by strictly awaiting every
  *   session/update notification before resolving session/prompt.
  * - Enforces optional CLOUD_ACP_ALLOWED_MODELS guardrail (mitigating T3 Issue #29470).
@@ -92,6 +93,17 @@ export function createCloudAcpApp(options: AcpServerOptions): AgentApp {
   const logger = new Logger(`acp:${vendor.id}`);
   const allowedModels = parseAllowedModels(options.allowedModels);
   const activeTurns = new Map<string, AbortController>();
+  const supportsLogin = isCliLoginVendor(vendor.id) || vendor.id === "smart-router";
+  const authMethodId = `cloud-acp-login-${vendor.id}`;
+
+  async function checkReady() {
+    const health = await vendor.healthCheck();
+    if (!health.ok) {
+      const action = supportsLogin ? "Open Sign in to check authorization and prerequisites." :
+        "Configure this backend using the provider environment.";
+      throw RequestError.authRequired(`${vendor.displayName}: ${action}`);
+    }
+  }
 
   let cachedModels: ModelChoice[] | null = null;
   const getModels = async (): Promise<ModelChoice[]> => {
@@ -128,18 +140,18 @@ export function createCloudAcpApp(options: AcpServerOptions): AgentApp {
       agentInfo: {
         name: `cloud-acp-${vendor.id}`,
         title: vendor.displayName,
-        version: vendor.version,
+        version: options.version ?? vendor.version,
       },
-      authMethods: [
+      authMethods: supportsLogin ? [
         {
           type: "terminal",
-          id: `cloud-acp-login-${vendor.id}`,
+          id: authMethodId,
           name: `Sign in to ${vendor.displayName} (Browser)`,
           description:
-            "Opens the local visual setup dashboard in your browser to sign in and save credentials to ~/.cloud-acp/credentials.json",
+            "Opens Cloud ACP Login Center and returns when the selected backend is ready.",
           args: ["--login"],
         },
-      ],
+      ] : [],
       agentCapabilities: {
         loadSession: vendor.capabilities.loadSession,
         auth: {
@@ -159,13 +171,11 @@ export function createCloudAcpApp(options: AcpServerOptions): AgentApp {
     };
   });
 
-  app.onRequest("authenticate", async () => {
-    const health = await vendor.healthCheck();
-    if (!health.ok) {
-      throw RequestError.authRequired(
-        `${vendor.displayName} is not signed in yet (${health.details}). Click Sign in to open the browser login dashboard.`
-      );
+  app.onRequest("authenticate", async ({ params }) => {
+    if (!supportsLogin || params.methodId !== authMethodId) {
+      throw RequestError.invalidParams("Unknown Cloud ACP sign-in method.");
     }
+    await checkReady();
     return {};
   });
 
@@ -183,6 +193,7 @@ export function createCloudAcpApp(options: AcpServerOptions): AgentApp {
   });
 
   app.onRequest("session/new", async ({ params }) => {
+    if (supportsLogin) await checkReady();
     const models = await getModels();
     const chosenModel = models[0]?.id ?? vendor.defaultModel();
     validateModel(chosenModel);

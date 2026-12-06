@@ -1,6 +1,7 @@
-import { isBinaryAvailable, runCommand } from "../core/subprocess.js";
+import { runCommand } from "../core/subprocess.js";
 import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
 import { hydrateBranchIntoWorktree, inspectGitRepo } from "../core/worktree.js";
+import { runVendorCli } from "../setup/cli-login.js";
 
 /**
  * Google Antigravity Remote Agents ACP adapter.
@@ -19,7 +20,8 @@ export class AntigravityCloudAdapter implements VendorAdapter {
     supportsFollowUp: true,
   };
 
-  constructor(private readonly run: typeof runCommand = runCommand) {}
+  constructor(private readonly run: typeof runCommand = (_bin, args, options) =>
+    runVendorCli("antigravity-cloud", args, options)) {}
 
   private get bin(): string {
     return process.env.AGY_CLI_BIN || "agy";
@@ -46,13 +48,14 @@ export class AntigravityCloudAdapter implements VendorAdapter {
     if (!this.projectId) {
       return { ok: false, details: "ANTIGRAVITY_PROJECT must contain the remote project ID." };
     }
-    const ok = await isBinaryAvailable(this.bin);
-    return ok
-      ? { ok: true, details: `Found \`${this.bin}\` CLI in PATH.` }
-      : {
-          ok: false,
-          details: `\`${this.bin}\` not found in PATH. Install Google Antigravity CLI (\`agy\`) first.`,
-        };
+    try {
+      const result = await this.run(this.bin, ["usage", "--json"], { timeoutMs: 8000 });
+      return result.code === 0 && !result.timedOut
+        ? { ok: true, details: "Antigravity responded to the account quota request." }
+        : { ok: false, details: "Antigravity quota request failed. Check Google sign-in and network." };
+    } catch {
+      return { ok: false, details: "Install Antigravity CLI or configure AGY_CLI_BIN." };
+    }
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {

@@ -1,44 +1,63 @@
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
-import { isManagedCredentialKey, loadCredentialsSync, maskSecret, saveCredentials } from "../core/credentials.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { SessionLedger } from "../core/ledger.js";
+import type { VendorId } from "../core/types.js";
 import { ALL_VENDOR_IDS, createAllVendors } from "../vendors/index.js";
 import { isCliLoginVendor, runCliLogin } from "./cli-login.js";
 
-const GITHUB_RELEASE_TGZ =
-  "https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz";
-
 export function openInBrowser(url: string): void {
-  const manualHint = () => process.stderr.write("无法自动打开浏览器。请重新运行 cloud-acp setup --no-browser 获取手动打开链接。\n");
-  try {
-    const options = { detached: true, stdio: "ignore" } as const;
-    const child = process.platform === "win32"
-      ? spawn("cmd", ["/c", "start", "", url], options)
-      : spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], options);
-    child.once("error", manualHint);
-    child.once("exit", (code) => { if (code !== 0) manualHint(); });
-    child.unref();
-  } catch {
-    manualHint();
-  }
+  const windows = process.platform === "win32";
+  const program = windows
+    ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "rundll32.exe")
+    : process.platform === "darwin" ? "open" : "xdg-open";
+  const args = windows ? ["url.dll,FileProtocolHandler", url] : [url];
+  const child = spawn(program, args, { detached: true, stdio: "ignore", shell: false });
+  const showLink = () => process.stderr.write(`请在本机浏览器打开登录中心：\n  ${url}\n`);
+  child.once("error", showLink);
+  child.once("exit", (code) => { if (code !== 0) showLink(); });
+  child.unref();
 }
 
-export interface SetupServerOptions {
+const descriptions: Partial<Record<VendorId, string>> = {
+  "codex-cloud": "需要 Codex CLI 和 Cloud 环境 ID。",
+  "kiro-cloud": "需要支持云会话的 Kiro CLI。",
+  "antigravity-cloud": "需要 Antigravity CLI 和远程项目 ID。",
+  "cursor-cloud": "检查 Cursor Cloud API 密钥。",
+  "gemini-web": "检查邮件触发器或外部派发程序的配置。",
+  "openhands-cloud": "检查 OpenHands Cloud API 密钥的配置。",
+  "grok-bot": "检查 Grok Bot Webhook 的配置。",
+};
+
+interface SetupServerOptions {
   focusVendor?: string;
   port?: number;
   openBrowser?: boolean;
+  returnToClient?: boolean;
 }
 
-export async function startSetupServer(options: Pick<SetupServerOptions, "focusVendor" | "port"> = {}) {
-  const ledger = new SessionLedger();
+export async function startSetupServer(options: SetupServerOptions = {}, login = runCliLogin) {
+  const vendors = createAllVendors(new SessionLedger());
   const focusVendor = ALL_VENDOR_IDS.find((id) => id === options.focusVendor) ?? "smart-router";
+  const checkedVendors = [...vendors.values()].filter(({ id }) => id !== "smart-router" && id !== "mock");
   const token = randomBytes(32);
+  const loginAbort = new AbortController();
+  let loginInProgress = false;
+  let finishTimer: ReturnType<typeof setTimeout> | undefined;
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => { finish = resolve; });
 
-  let resolveDone!: () => void;
-  const donePromise = new Promise<void>((resolve) => {
-    resolveDone = resolve;
-  });
+  async function check(vendor: (typeof checkedVendors)[number]) {
+    const result = await vendor.healthCheck().catch(() => ({ ok: false, details: "" }));
+    return {
+      id: vendor.id,
+      name: vendor.displayName,
+      ok: result.ok,
+      details: isCliLoginVendor(vendor.id) && result.details ? result.details : descriptions[vendor.id],
+    };
+  }
 
   const server = http.createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -55,7 +74,7 @@ export async function startSetupServer(options: Pick<SetupServerOptions, "focusV
     const pathname = req.url?.split("?", 1)[0];
     if (req.method === "GET" && pathname === "/") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" });
-      res.end(renderSetupHtml(focusVendor));
+      res.end(renderSetupHtml());
       return;
     }
 
@@ -65,93 +84,59 @@ export async function startSetupServer(options: Pick<SetupServerOptions, "focusV
       res.writeHead(401).end();
       return;
     }
+    const json = (status: number, body: unknown) =>
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(body));
 
     if (req.method === "GET" && pathname === "/api/status") {
-      const vendors = createAllVendors(ledger);
-      const saved = loadCredentialsSync();
-      const statuses: Array<{ id: string; name: string; ok: boolean; details: string }> = [];
-      for (const [id, adapter] of vendors.entries()) {
-        const h = await adapter.healthCheck();
-        statuses.push({ id, name: adapter.displayName, ok: h.ok, details: h.details });
-      }
-      const masked: Record<string, string> = {};
-      for (const [k, v] of Object.entries(saved)) {
-        masked[k] = /KEY|PASS|SECRET|TOKEN/i.test(k) ? maskSecret(v) : v;
-      }
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ statuses, saved: masked, releaseUrl: GITHUB_RELEASE_TGZ }));
-      return;
-    }
-
-    if (req.method === "POST" && pathname === "/api/save") {
-      const body = await readJsonBody(req);
-      if (!body) {
-        res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: false, error: "Expected a JSON object." }));
-        return;
-      }
-      const patch: Record<string, string | null> = {};
-      for (const [k, v] of Object.entries(body)) {
-        if (!isManagedCredentialKey(k) || (typeof v !== "string" && v !== null)) {
-          res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ ok: false, error: "Unsupported credential field or value." }));
-          return;
-        }
-        // Ignore masked placeholders untouched by user.
-        if (typeof v === "string" && v.includes("••••")) continue;
-        patch[k] = v;
-      }
-      try {
-        await saveCredentials(patch);
-      } catch {
-        res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: false, error: "Could not save credentials." }));
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ ok: true }));
+      const statuses = await Promise.all(checkedVendors.map(check));
+      const readyBackends = statuses.filter(({ ok }) => ok).map(({ name }) => name);
+      const focused = statuses.find(({ id }) => id === focusVendor);
+      const canReturn = Boolean(options.returnToClient && !loginInProgress &&
+        (focusVendor === "smart-router" ? readyBackends.length > 0 : focused?.ok));
+      const script = fileURLToPath(new URL("../cli.js", import.meta.url));
+      json(200, {
+        statuses, readyBackends, canReturn, focusVendor,
+        executable: process.execPath,
+        args: [script, "--vendor", focusVendor],
+      });
+      if (canReturn && !finishTimer) finishTimer = setTimeout(finish, 1200);
       return;
     }
 
     if (req.method === "POST" && pathname === "/api/cli-login") {
       const body = await readJsonBody(req);
-      const vendor = typeof body?.vendor === "string" ? body.vendor : "";
-      if (!isCliLoginVendor(vendor)) {
-        res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: false, error: `Unsupported CLI login vendor: ${vendor}` }));
+      const vendor = body?.vendor;
+      if (typeof vendor !== "string" || !isCliLoginVendor(vendor) ||
+          Object.keys(body!).length !== 1) {
+        json(400, { ok: false, message: "不支持此登录方式。" });
         return;
       }
+      if (loginInProgress || finishTimer) {
+        json(409, { ok: false, message: "当前登录流程正在进行。" });
+        return;
+      }
+      loginInProgress = true;
       try {
-        const result = await runCliLogin(vendor);
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-        res.end(
-          JSON.stringify({
-            ok: result.code === 0,
-            code: result.code,
-            output: `${result.stdout}\n${result.stderr}`.trim(),
-          })
-        );
+        const result = await login(vendor, { signal: loginAbort.signal });
+        if (result.code !== 0 || result.aborted || result.timedOut) {
+          json(200, { ok: false, message: result.timedOut ? "授权超时，请重试。" : "授权未完成，请重试。" });
+          return;
+        }
+        const status = await check(vendors.get(vendor)!);
+        json(200, {
+          ok: status.ok, authorized: true,
+          message: status.ok ? "登录成功。" : `授权已完成。后端尚未就绪。 ${status.details}`,
+        });
       } catch (err) {
-        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-        res.end(
-          JSON.stringify({
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          })
-        );
+        const message = err instanceof Error && err.message.startsWith("无法解析 ")
+          ? err.message : "无法启动授权，请检查对应的 CLI。";
+        json(200, { ok: false, message });
+      } finally {
+        loginInProgress = false;
       }
       return;
     }
-
-    if (req.method === "POST" && pathname === "/api/done") {
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ ok: true }));
-      setTimeout(() => resolveDone(), 150);
-      return;
-    }
-
-    res.writeHead(404, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "Not found" }));
+    json(404, { error: "Not found" });
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -161,38 +146,36 @@ export async function startSetupServer(options: Pick<SetupServerOptions, "focusV
       resolve();
     });
   });
-
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : 0;
   return {
-    url: `http://127.0.0.1:${port}/#token=${token.toString("hex")}`,
-    done: donePromise,
-    finish: resolveDone,
+    url: `http://127.0.0.1:${port}/#token=${token.toString("hex")}`, done, finish,
     close: () => new Promise<void>((resolve) => {
+      clearTimeout(finishTimer);
+      loginAbort.abort();
       server.close(() => resolve());
-      server.closeIdleConnections();
+      server.closeAllConnections();
     }),
   };
 }
 
-/** Launches the local setup UI for `cloud-acp setup` and the T3 Code Sign in action. */
 export async function runVisualSetupServer(options: SetupServerOptions = {}): Promise<void> {
   const setup = await startSetupServer(options);
-  process.stdout.write("\nCloud ACP 可视化登录与配置面板已启动。完成后点击页面右上角“完成登录”即可返回 T3 Code。\n");
+  process.stdout.write("Cloud ACP 登录中心已启动。\n");
+  if (options.openBrowser === false) process.stdout.write(`请在本机浏览器打开：\n  ${setup.url}\n`);
+  else openInBrowser(setup.url);
 
-  if (options.openBrowser === false) {
-    process.stdout.write(`请在本机浏览器打开此一次启动有效的链接：\n  ${setup.url}\n`);
-  } else {
-    openInBrowser(setup.url);
-  }
-
-  process.once("SIGINT", setup.finish);
-  process.once("SIGTERM", setup.finish);
+  const cancel = () => {
+    process.exitCode = 1;
+    setup.finish();
+  };
+  process.once("SIGINT", cancel);
+  process.once("SIGTERM", cancel);
   try {
     await setup.done;
   } finally {
-    process.removeListener("SIGINT", setup.finish);
-    process.removeListener("SIGTERM", setup.finish);
+    process.removeListener("SIGINT", cancel);
+    process.removeListener("SIGTERM", cancel);
     await setup.close();
   }
 }
@@ -200,241 +183,149 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown> | null> {
   try {
     const chunks: Buffer[] = [];
+    let bytes = 0;
     for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      bytes += chunk.length;
+      if (bytes <= 4096) chunks.push(chunk);
     }
+    if (bytes > 4096) return null;
     const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (value && typeof value === "object" && !Array.isArray(value)) {
-      return value as Record<string, unknown>;
-    }
+    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
   } catch {
     return null;
   }
   return null;
 }
 
-function renderSetupHtml(focusVendor: string): string {
+function renderSetupHtml(): string {
   return `<!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Cloud ACP 可视化登录与配置中心</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cloud ACP 登录中心</title>
 <style>
-  :root { --bg:#0b1020; --card:#131a2e; --border:#243050; --text:#e8eefc; --muted:#93a4c8; --accent:#4f8cff; --ok:#22c55e; --warn:#f59e0b; }
-  * { box-sizing:border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
-  body { margin:0; background:var(--bg); color:var(--text); padding:28px 20px 64px; }
-  .wrap { max-width:980px; margin:0 auto; }
-  header { display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap; margin-bottom:24px; }
-  h1 { margin:0; font-size:24px; }
-  .sub { color:var(--muted); font-size:14px; margin-top:4px; }
-  .btn { border:none; border-radius:10px; padding:10px 16px; font-weight:600; cursor:pointer; font-size:14px; transition:opacity .15s; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }
-  .btn:hover { opacity:.9; }
-  .btn-primary { background:var(--accent); color:#fff; }
-  .btn-ok { background:var(--ok); color:#04130a; }
-  .btn-ghost { background:#1c2642; color:var(--text); border:1px solid var(--border); }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(430px, 1fr)); gap:16px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; }
-  .card.focus { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
-  .row { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }
-  .title { font-weight:700; font-size:16px; }
-  .badge { font-size:12px; padding:3px 9px; border-radius:999px; font-weight:600; }
-  .badge.ok { background:rgba(34,197,94,.16); color:#4ade80; }
-  .badge.miss { background:rgba(245,158,11,.15); color:#fbbf24; }
-  .desc { color:var(--muted); font-size:13px; margin:0 0 12px; line-height:1.5; }
-  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }
-  input { width:100%; background:#0c1326; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:9px 11px; font-size:13px; }
-  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
-  pre { background:#080d1a; border:1px solid var(--border); border-radius:10px; padding:12px; overflow:auto; font-size:12px; color:#c8d6f6; }
-  .toast { position:fixed; bottom:20px; right:20px; background:#192442; border:1px solid var(--accent); padding:10px 16px; border-radius:10px; display:none; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:32px 20px; background:#edf4f6; color:#173441; font:16px/1.55 system-ui,sans-serif; }
+  main { max-width:780px; margin:auto; }
+  h1 { font-size:1.85rem; }
+  h2 { margin:0 0 10px; font-size:1.15rem; }
+  section { margin:14px 0; padding:18px 20px; border:1px solid #c5d9df; border-radius:12px; background:#fff; }
+  .heading { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  button { border:0; border-radius:7px; padding:8px 12px; background:#176577; color:white; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:wait; }
+  button:focus-visible { outline:2px solid #173441; outline-offset:3px; }
+  p { margin:6px 0; }
+  ul { list-style:none; padding:0; margin:0; }
+  li { border-top:1px solid #dbe7eb; padding:8px 0; }
+  small { display:block; color:#3f5862; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:8px; background:#edf4f6; }
 </style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>Cloud ACP 可视化登录中心</h1>
-      <div class="sub">所有凭据安全保存在本地 <code>~/.cloud-acp/credentials.json</code>，一次登录即可在 T3 Code / DSH / Orca / OpenHands / Zed 通用</div>
+<main>
+  <h1>Cloud ACP 登录中心</h1>
+  <section aria-labelledby="oauth">
+    <h2 id="oauth">账号授权</h2>
+    <p>在浏览器完成授权后，登录中心会自动更新状态。</p>
+    <p><button data-vendor="codex-cloud">使用 ChatGPT 登录 Codex</button></p>
+    <p><button data-vendor="kiro-cloud">使用 Google 或 GitHub 登录 Kiro</button></p>
+    <p><button data-vendor="antigravity-cloud">使用 Google 登录 Antigravity</button></p>
+    <p id="message" role="status"></p>
+  </section>
+  <section aria-labelledby="router">
+    <div class="heading">
+      <h2 id="router">Smart Router</h2>
+      <button id="check">测试连接</button>
     </div>
-    <div style="display:flex;gap:10px;">
-      <button class="btn btn-ghost" onclick="refresh()">刷新状态</button>
-      <button class="btn btn-ok" onclick="finishSetup()">完成登录并返回 T3 Code</button>
-    </div>
-  </header>
-
-  <div class="card" style="margin-bottom:18px;">
-    <div class="row"><div class="title">T3 Code 一条链接免解压安装参数（复制即用）</div></div>
-    <p class="desc">在 T3 Code 打开 <b>Settings → Providers → Add provider → Show more → Local ACP command</b>，Executable 填 <code>npx</code>，Arguments 每行填一条：</p>
-    <pre id="t3snippet">-y
-${GITHUB_RELEASE_TGZ}
---vendor
-${focusVendor}</pre>
-  </div>
-
-  <div class="grid">
-    <div class="card ${focusVendor === "cursor-cloud" ? "focus" : ""}" data-vendor="cursor-cloud">
-      <div class="row"><div class="title">1. Cursor / Grok Build Cloud</div><span class="badge miss" id="badge-cursor-cloud">检测中</span></div>
-      <p class="desc">点击下方按钮跳转 Cursor 官方后台生成 API Key 后粘贴保存。</p>
-      <label>CURSOR_API_KEY</label><input id="CURSOR_API_KEY" type="password" placeholder="key_..." />
-      <label>默认模型（可选，默认 auto）</label><input id="CURSOR_CLOUD_DEFAULT_MODEL" placeholder="auto / grok-4.7 / claude-opus-4.6" />
-      <div class="actions">
-        <a class="btn btn-ghost" href="https://cursor.com/settings" target="_blank">打开 Cursor 登录/密钥页 ↗</a>
-        <button class="btn btn-primary" onclick="saveKeys(['CURSOR_API_KEY','CURSOR_CLOUD_DEFAULT_MODEL'])">保存并校验</button>
-      </div>
-    </div>
-
-    <div class="card ${focusVendor === "gemini-web" ? "focus" : ""}" data-vendor="gemini-web">
-      <div class="row"><div class="title">2. Gemini 网页版（邮件触发 + T3 MCP 合规桥）</div><span class="badge miss" id="badge-gemini-web">检测中</span></div>
-      <p class="desc">100% 走官方邮件计划任务，不抓 Cookie、零封号风险。点击按钮去 Google 账号生成一个 16 位 Gmail 应用专用密码即可。</p>
-      <label>Gmail 邮箱地址 (GEMINI_WEB_SMTP_USER)</label><input id="GEMINI_WEB_SMTP_USER" placeholder="you@gmail.com" />
-      <label>Gmail 16 位应用专用密码 (GEMINI_WEB_SMTP_PASS)</label><input id="GEMINI_WEB_SMTP_PASS" type="password" placeholder="xxxx xxxx xxxx xxxx" />
-      <label>接收触发邮件的 Gmail（默认同上）</label><input id="GEMINI_WEB_TO_EMAIL" placeholder="you@gmail.com" />
-      <div class="actions">
-        <a class="btn btn-ghost" href="https://myaccount.google.com/apppasswords" target="_blank">打开 Google 应用专用密码页 ↗</a>
-        <button class="btn btn-primary" onclick="saveKeys(['GEMINI_WEB_SMTP_USER','GEMINI_WEB_SMTP_PASS','GEMINI_WEB_TO_EMAIL'])">保存并校验</button>
-      </div>
-    </div>
-
-    <div class="card ${focusVendor === "codex-cloud" ? "focus" : ""}" data-vendor="codex-cloud">
-      <div class="row"><div class="title">3. OpenAI Codex Cloud</div><span class="badge miss" id="badge-codex-cloud">检测中</span></div>
-      <p class="desc">直接复用你本机已登录的 <code>codex</code> CLI 和 ChatGPT 订阅额度。点击按钮自动拉起浏览器 OAuth 登录。</p>
-      <label>可选 Cloud Environment ID (CODEX_CLOUD_ENV_ID)</label><input id="CODEX_CLOUD_ENV_ID" placeholder="留空使用默认环境" />
-      <div class="actions">
-        <button class="btn btn-primary" onclick="runCliLogin('codex-cloud')">一键跳转浏览器登录 Codex</button>
-        <button class="btn btn-ghost" onclick="saveKeys(['CODEX_CLOUD_ENV_ID'])">保存环境 ID</button>
-      </div>
-    </div>
-
-    <div class="card ${focusVendor === "kiro-cloud" ? "focus" : ""}" data-vendor="kiro-cloud">
-      <div class="row"><div class="title">4. AWS Kiro Cloud Sessions</div><span class="badge miss" id="badge-kiro-cloud">检测中</span></div>
-      <p class="desc">复用本机 <code>kiro-cli --cloud</code> 会话与断点续传。点击按钮自动打开浏览器完成 Kiro OAuth 登录。</p>
-      <div class="actions">
-        <button class="btn btn-primary" onclick="runCliLogin('kiro-cloud')">一键跳转浏览器登录 Kiro</button>
-      </div>
-    </div>
-
-    <div class="card ${focusVendor === "antigravity-cloud" ? "focus" : ""}" data-vendor="antigravity-cloud">
-      <div class="row"><div class="title">5. Google Antigravity Remote Agents</div><span class="badge miss" id="badge-antigravity-cloud">检测中</span></div>
-      <p class="desc">复用本机 <code>agy --remote-agent</code>。点击按钮触发浏览器登录，并可指定默认云项目名。</p>
-      <label>ANTIGRAVITY_PROJECT（可选）</label><input id="ANTIGRAVITY_PROJECT" placeholder="default" />
-      <div class="actions">
-        <button class="btn btn-primary" onclick="runCliLogin('antigravity-cloud')">一键跳转浏览器登录 Antigravity</button>
-        <button class="btn btn-ghost" onclick="saveKeys(['ANTIGRAVITY_PROJECT'])">保存项目名</button>
-      </div>
-    </div>
-
-    <div class="card ${focusVendor === "openhands-cloud" ? "focus" : ""}" data-vendor="openhands-cloud">
-      <div class="row"><div class="title">6. OpenHands Cloud（免费云沙箱 BYOK）</div><span class="badge miss" id="badge-openhands-cloud">检测中</span></div>
-      <p class="desc">用免费单人托管 Linux 沙箱跑隔离脏活，搭配 DeepSeek/OpenRouter 便宜模型最划算。</p>
-      <label>OPENHANDS_API_KEY</label><input id="OPENHANDS_API_KEY" type="password" placeholder="oh_..." />
-      <label>OPENHANDS_LLM_MODEL</label><input id="OPENHANDS_LLM_MODEL" placeholder="deepseek/deepseek-chat" />
-      <div class="actions">
-        <a class="btn btn-ghost" href="https://app.all-hands.dev" target="_blank">打开 OpenHands Cloud 登录 ↗</a>
-        <button class="btn btn-primary" onclick="saveKeys(['OPENHANDS_API_KEY','OPENHANDS_LLM_MODEL'])">保存并校验</button>
-      </div>
-    </div>
-
-    <div class="card ${focusVendor === "grok-bot" ? "focus" : ""}" data-vendor="grok-bot">
-      <div class="row"><div class="title">7. Grok Bot（Webhook Routine）</div><span class="badge miss" id="badge-grok-bot">检测中</span></div>
-      <p class="desc">填入 Grok Bot Routine Webhook 地址与签名密钥，自动接入 T3 工作流。</p>
-      <label>GROK_BOT_WEBHOOK_URL</label><input id="GROK_BOT_WEBHOOK_URL" placeholder="https://..." />
-      <label>GROK_BOT_WEBHOOK_SECRET（可选）</label><input id="GROK_BOT_WEBHOOK_SECRET" type="password" />
-      <div class="actions">
-        <button class="btn btn-primary" onclick="saveKeys(['GROK_BOT_WEBHOOK_URL','GROK_BOT_WEBHOOK_SECRET'])">保存并校验</button>
-      </div>
-    </div>
-
-    <div class="card ${focusVendor === "smart-router" ? "focus" : ""}" data-vendor="smart-router">
-      <div class="row"><div class="title">8. Smart Router + 模型预算护栏</div><span class="badge miss" id="badge-smart-router">检测中</span></div>
-      <p class="desc">自动按任务意图路由并在 429 限流时切换下一朵云；可选填模型白名单防止子智能体偷偷切高价模型。</p>
-      <label>回退优先级 (SMART_ROUTER_FALLBACK_ORDER)</label><input id="SMART_ROUTER_FALLBACK_ORDER" placeholder="cursor-cloud,codex-cloud,kiro-cloud,antigravity-cloud,gemini-web,openhands-cloud" />
-      <label>模型白名单护栏（可选，逗号分隔）</label><input id="CLOUD_ACP_ALLOWED_MODELS" placeholder="留空表示不限制" />
-      <div class="actions">
-        <button class="btn btn-primary" onclick="saveKeys(['SMART_ROUTER_FALLBACK_ORDER','CLOUD_ACP_ALLOWED_MODELS'])">保存路由策略</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="card" id="logBox" style="margin-top:18px;display:none;">
-    <div class="title" style="margin-bottom:8px;">登录命令输出</div>
-    <pre id="logText"></pre>
-  </div>
-</div>
-<div class="toast" id="toast"></div>
-
+    <p id="ready" role="status">正在检查后端…</p>
+    <ul id="backends"></ul>
+  </section>
+  <section aria-labelledby="install">
+    <h2 id="install">T3 本地 ACP 命令</h2>
+    <p>在添加提供方的「本地 ACP 命令」中填入可执行文件，参数逐行添加。</p>
+    <div>可执行文件</div>
+    <pre id="exe"></pre>
+    <button data-copy="exe">复制可执行文件路径</button>
+    <p>参数</p>
+    <pre id="args"></pre>
+    <button data-copy="args">复制参数</button>
+  </section>
+</main>
 <script>
-const setupToken = new URLSearchParams(location.hash.slice(1)).get('token');
-async function setupFetch(url, options = {}) {
-  if (!setupToken) {
-    showToast('请从 Cloud ACP 启动时提供的链接打开设置页。');
-    return null;
+const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+const get = (id) => document.getElementById(id);
+const loginButtons = [...document.querySelectorAll("[data-vendor]")];
+const message = get("message");
+
+async function api(url, body) {
+  const headers = { "x-cloud-acp-setup-token": token };
+  const options = { headers };
+  if (body) {
+    headers["content-type"] = "application/json";
+    options.method = "POST";
+    options.body = JSON.stringify(body);
   }
-  const res = await fetch(url, {
-    ...options,
-    headers: { ...options.headers, 'x-cloud-acp-setup-token': setupToken },
-  });
-  if (!res.ok) {
-    showToast('设置请求失败（HTTP ' + res.status + '）。');
-    return null;
-  }
-  return res;
+  const res = await fetch(url, options);
+  if (res.status === 401) throw new Error("登录链接已失效，请重新打开登录中心。");
+  return res.json();
 }
-function showToast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.style.display = 'block';
-  setTimeout(() => { el.style.display = 'none'; }, 3000);
-}
+
 async function refresh() {
-  const res = await setupFetch('/api/status');
-  if (!res) return;
-  const data = await res.json();
-  for (const s of data.statuses) {
-    const b = document.getElementById('badge-' + s.id);
-    if (!b) continue;
-    b.className = 'badge ' + (s.ok ? 'ok' : 'miss');
-    b.textContent = s.ok ? '已就绪' : '未配置';
-    b.title = s.details;
-  }
-  for (const [k, v] of Object.entries(data.saved || {})) {
-    const input = document.getElementById(k);
-    if (input && !input.value) input.value = v;
+  get("check").disabled = true;
+  try {
+    const data = await api("/api/status");
+    if (!data.statuses) throw new Error("无法读取后端状态，请重试。");
+    get("ready").textContent = data.readyBackends.length
+      ? "已就绪，当前后端 " + data.readyBackends.join("、")
+      : "暂无就绪后端";
+    get("backends").replaceChildren(...data.statuses.map((item) => {
+      const row = document.createElement("li");
+      const details = document.createElement("small");
+      row.textContent = item.name + (item.ok ? " · 已就绪" : " · 未就绪");
+      details.textContent = item.details || "";
+      row.append(details);
+      return row;
+    }));
+    get("exe").textContent = data.executable;
+    get("args").textContent = data.args.join("\\n");
+    if (data.canReturn) {
+      message.textContent = "登录已就绪，已通知 T3 继续。请切换回 T3。";
+      loginButtons.forEach((button) => { button.disabled = true; });
+    }
+    return data.canReturn;
+  } catch (error) {
+    get("ready").textContent = error.message;
+  } finally {
+    get("check").disabled = false;
   }
 }
-async function saveKeys(keys) {
-  const payload = {};
-  for (const k of keys) {
-    const el = document.getElementById(k);
-    if (el) payload[k] = el.value.trim();
-  }
-  const res = await setupFetch('/api/save', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(payload) });
-  if (!res) return;
-  showToast('已保存到 ~/.cloud-acp/credentials.json');
-  await refresh();
+
+get("check").onclick = refresh;
+for (const button of loginButtons) {
+  button.onclick = async () => {
+    loginButtons.forEach((item) => { item.disabled = true; });
+    message.textContent = "等待浏览器授权…";
+    let returning = false;
+    try {
+      const result = await api("/api/cli-login", button.dataset);
+      message.textContent = result.message;
+      if (result.authorized) returning = await refresh();
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      if (!returning) loginButtons.forEach((item) => { item.disabled = false; });
+    }
+  };
 }
-async function runCliLogin(vendor) {
-  const box = document.getElementById('logBox');
-  const text = document.getElementById('logText');
-  box.style.display = 'block';
-  text.textContent = '正在拉起 ' + vendor + ' 浏览器登录，请在弹出的浏览器窗口中完成授权...';
-  const res = await setupFetch('/api/cli-login', {
-    method: 'POST',
-    headers: {'content-type':'application/json'},
-    body: JSON.stringify({ vendor })
-  });
-  if (!res) return;
-  const data = await res.json();
-  text.textContent = data.output || data.error || (data.ok ? '登录成功！' : '登录未完成');
-  showToast(data.ok ? vendor + ' 登录成功！' : '请查看下方输出提示');
-  await refresh();
-}
-async function finishSetup() {
-  const res = await setupFetch('/api/done', { method: 'POST' });
-  if (!res) return;
-  document.body.innerHTML = '<div style="max-width:520px;margin:100px auto;text-align:center;"><h2>登录配置已完成</h2><p style="color:#93a4c8;">你可以关闭此标签页并回到 T3 Code 开始使用了。</p></div>';
+for (const button of document.querySelectorAll("[data-copy]")) {
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(get(button.dataset.copy).textContent);
+      button.textContent = "已复制";
+    } catch {
+      button.textContent = "请选中文字复制";
+    }
+  };
 }
 refresh();
 </script>
-</body>
 </html>`;
 }

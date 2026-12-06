@@ -331,7 +331,7 @@ test("SmartRouter auto-falls back and sets cooldown on 429 rate-limit error", as
 
 import { hydrateEnvFromCredentials, loadCredentialsSync, saveCredentials } from "../src/core/credentials.js";
 
-test("ACP initialize advertises terminal/browser authMethods and credentials persist securely", async () => {
+test("ACP terminal auth requires a ready backend before T3 can create a session", async () => {
   const tmpHome = await makeTempDir("cloud-acp-auth-");
   await saveCredentials({ CURSOR_API_KEY: "key_test_1234567890" }, tmpHome);
   const loaded = loadCredentialsSync(tmpHome);
@@ -342,7 +342,11 @@ test("ACP initialize advertises terminal/browser authMethods and credentials per
   delete process.env.CURSOR_API_KEY;
 
   const ledger = new SessionLedger(tmpHome);
-  const app = createCloudAcpApp({ vendor: new MockCloudAdapter(), ledger });
+  let ready = false;
+  const backend = new MockCloudAdapter();
+  backend.healthCheck = async () => ({ ok: ready, details: "fixture" });
+  const router = new SmartRouterAdapter(new Map([["mock", backend]]), ledger);
+  const app = createCloudAcpApp({ vendor: router, ledger });
   const acpClient = client();
   await acpClient.connectWith(app, async (cx) => {
     const init = await cx.request("initialize", { protocolVersion: PROTOCOL_VERSION });
@@ -350,6 +354,12 @@ test("ACP initialize advertises terminal/browser authMethods and credentials per
     const m = init.authMethods[0] as { type?: string; args?: string[] };
     assert.equal(m.type, "terminal");
     assert.deepEqual(m.args, ["--login"]);
+    const params = { cwd: process.cwd(), mcpServers: [] };
+    await assert.rejects(cx.request("session/new", params), /Authentication required/i);
+    await assert.rejects(cx.request("authenticate", { methodId: "unknown" }), /Invalid params/i);
+    ready = true;
+    await cx.request("authenticate", { methodId: init.authMethods![0].id });
+    assert.match((await cx.request("session/new", params) as { sessionId: string }).sessionId, /^smart-router-/);
   });
 
   await fs.rm(tmpHome, { recursive: true, force: true });

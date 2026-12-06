@@ -5,13 +5,11 @@ import { createCloudAcpApp } from "./acp/server.js";
 import { hydrateEnvFromCredentials } from "./core/credentials.js";
 import { SessionLedger } from "./core/ledger.js";
 import { Logger } from "./core/logger.js";
+import { buildSelfUpgradeCommand, GITHUB_RELEASE_TGZ } from "./core/self-upgrade.js";
 import { runCommand } from "./core/subprocess.js";
 import { LocalWebhookServer } from "./core/webhook-server.js";
 import { runVisualSetupServer } from "./setup/web-ui.js";
 import { ALL_VENDOR_IDS, createAllVendors, resolveVendor } from "./vendors/index.js";
-
-const GITHUB_RELEASE_TGZ =
-  "https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz";
 
 function parseArgs(argv: string[]): {
   command: string;
@@ -85,10 +83,10 @@ function printHelp(): void {
 }
 
 async function runSelfUpgrade(): Promise<void> {
+  const { program, args, shell } = await buildSelfUpgradeCommand();
   process.stdout.write(`正在从 GitHub Releases 拉取最新版 cloud-acp...\n  ${GITHUB_RELEASE_TGZ}\n\n`);
-  const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
-  const res = await runCommand(npmBin, ["install", "-g", GITHUB_RELEASE_TGZ], {
-    shell: process.platform === "win32",
+  const res = await runCommand(program, args, {
+    shell,
     timeoutMs: 180000,
     onStdoutLine: (l) => process.stdout.write(`${l}\n`),
     onStderrLine: (l) => process.stderr.write(`${l}\n`),

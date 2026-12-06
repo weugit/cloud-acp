@@ -128,6 +128,7 @@ Webhook 回调默认关闭（`CLOUD_ACP_WEBHOOK_PORT=0`）。Cursor 通过轮询
 - **客户端一键升级**：
   - 使用方式 A（`npx -y <latest URL>`）的用户：清一下 npx 缓存或重拉即用最新版；
   - 使用方式 B（全局安装）的用户：在终端运行一行 **`cloud-acp upgrade`** 即可自动从 GitHub 最新 Release 原地升级。
+  - 升级使用当前 Node.js 安装中的 `npm-cli.js`。Windows 从 Node 所在目录的 `node_modules/npm/bin` 查找，macOS / Linux 从 Node 安装前缀的 `lib/node_modules/npm/bin` 查找。若当前 Node 安装把 npm 放在其他位置，可改用自带 npm 的 Node 安装，或自行执行 `npm i -g https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`。
 - **未来更进一步（全自动托管更新）**：版本稳定后，只需向官方 [`agentclientprotocol/registry`](https://github.com/agentclientprotocol/registry) 提交一个 JSON 注册 PR，T3 Code 就会直接在内置商店里搜到 `cloud-acp`，并自动后台静默检查更新与 SHA-256 校验。
 
 ---

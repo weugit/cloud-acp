@@ -2,71 +2,21 @@
 
 把 **Cursor Cloud、Codex Cloud、Kiro Cloud、Antigravity Remote、Gemini 网页版（邮件触发 + T3 MCP 闭环）、OpenHands 免费云沙箱、Grok Bot** 以及**智能路由（Smart Router）**封装为一套标准 **ACP（Agent Client Protocol）** 提供方。
 
-**零下载解压、全可视化浏览器登录、完全依托 GitHub 自动构建与一键升级。**
+便携包内置 Node 和运行依赖，支持用本地 ACP 命令启动。
 
 ---
 
-## 一、最简单的安装方式（二选一）
+## 一、安装
 
-### 方式 A：直接在 T3 Code 界面里填一条链接（完全免下载、免解压、免手动建文件夹）
+打开 [GitHub 最新发布页](https://github.com/weugit/cloud-acp/releases/latest)，下载与 T3 所在系统匹配的便携包。解压后，用包内的 Node 和脚本绝对路径添加本地 ACP 命令。Windows、macOS 和 Linux 的步骤见[一页安装指南](docs/install.md)。运行便携包无需提前安装 Node.js 或 npm。
 
-> 说明：T3 Code 目前尚未开放“粘贴自定义 Registry 地址”的入口（内置 Registry 写死指向官方仓库），因此通过 `Local ACP command` 配合 `npx` 直接拉取 GitHub Release 预编译包，是目前在 T3 界面里**最接近“一条链接直接安装”**的原生体验。
+## 二、账号授权
 
-1. 打开 **T3 Code → Settings → Providers → Add provider → Show more → Local ACP command**。
-2. 按下表填写（**Arguments 每行填一条**）：
-   - **Display name**：`Smart Cloud Router`（或具体云名如 `Gemini Web` / `Cursor Cloud`）
-   - **Executable**：`npx`
-   - **Arguments**（每行一个）：
-     ```text
-     -y
-     https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz
-     --vendor
-     smart-router
-     ```
-3. 点击 **Add** 保存。
-4. 在新添加的提供方卡片上直接点击 **Sign in（登录）** → 浏览器会自动弹出 **Cloud ACP 可视化登录中心** → 点按钮完成各家账号登录 → 点右上角 **完成登录并返回 T3 Code**。
+在 T3 的提供方卡片点「登录」，或在终端运行 `cloud-acp setup`。登录中心调用 Codex、Kiro 或 Antigravity CLI 的官方浏览器授权。授权完成且目标后端通过就绪检查后，T3 会重连。登录中心的「测试连接」显示 Smart Router 和后端的状态。
 
-### 方式 B：Windows 一行命令全局安装（启动更快，支持 `cloud-acp upgrade` 一键升级）
-
-在 PowerShell 中直接粘贴执行（无需下载 ZIP、无需解压）：
-
-```powershell
-irm https://raw.githubusercontent.com/weugit/cloud-acp/main/install.ps1 | iex
-```
-
-macOS / Linux 一行命令：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/weugit/cloud-acp/main/install.sh | bash
-```
-
-安装完成后会自动在浏览器弹出可视化登录界面。之后在 T3 Code 的 **Local ACP command** 里更简短：
-- **Executable**：`cloud-acp`
-- **Arguments**：第一行 `--vendor`，第二行填 `smart-router`（或任选下方厂商 ID）。
-
----
-
-## 二、最简单的各账号浏览器登录操作
-
-无论你在 T3 Code 里点击提供方的 **Sign in** 按钮，还是在终端执行 `cloud-acp setup`，都会自动打开本地可视化页面 `http://127.0.0.1:<随机端口>`：
-
-1. **支持一键跳浏览器 OAuth 的三家（直接复用你已有的订阅额度）**：
-   - **Codex Cloud** / **Kiro Cloud** / **Antigravity Remote**：在页面点击「一键跳转浏览器登录」，后台自动拉起对应 CLI 的官方浏览器登录流程，授权后即刻就绪。
-   - 登录按钮从启动环境的绝对 PATH 目录查找对应 CLI，也可用 `CODEX_CLI_BIN`、`KIRO_CLI_BIN` 或 `AGY_CLI_BIN` 指定可执行文件的绝对路径。Windows 支持原生 `.exe` 及能验证包入口的 npm 全局 `.cmd` 启动脚本。若使用自定义批处理包装器，请将对应变量改为原生 `.exe` 的绝对路径。
-2. **官方页面直达 + 一次粘贴永久保存的四家**：
-   - **Cursor Cloud**：点「打开 Cursor 登录/密钥页 ↗」生成 Key 后粘贴保存。
-   - **Gemini 网页版**：点「打开 Google 应用专用密码页 ↗」生成 16 位 Gmail 应用专用密码，填入你的 Gmail 地址后保存（**100% 走官方邮件计划任务，不抓 Cookie、零封号风险**）。
-   - **OpenHands Cloud（免费单人云沙箱）**：点「打开 OpenHands Cloud 登录 ↗」拿到 API Key 后保存，可配 DeepSeek / OpenRouter 廉价模型。
-   - **Grok Bot**：粘贴你的 Routine Webhook 地址保存即可。
-3. **所有凭据一次保存，全生态共享**：
-   - 保存在本机 `~/.cloud-acp/credentials.json`（权限 `0600`，绝不上传云端）。
-   - 不需要在 T3 Code、DeepSeek Harness、Orca、OpenHands、Zed 里重复填环境变量。
-
-设置页仅监听本机回环地址，每次启动都会生成新令牌。请保留自动打开的完整链接。需要手动打开时，运行 `cloud-acp setup --no-browser`，在本机浏览器打开终端显示的完整链接。链接只在本次启动期间有效。
-
-`credentials.json` 只加载设置页提供的字段，下次保存时会移除文件中其余字段。若曾手工在该文件中配置 CLI 路径、Gemini 自定义派发、SMTP 主机、Webhook 监听地址等高级选项，请在再次保存前，将仍需要的 Cloud ACP 变量移到启动 Cloud ACP 的终端环境，或填到 ACP 提供方的环境变量设置中。设置页字段会沿用现有保存值。
-
----
+- CLI 可以从 PATH 解析，也可使用 `CODEX_CLI_BIN`、`KIRO_CLI_BIN` 或 `AGY_CLI_BIN` 指定可信的可执行文件绝对路径。Codex Cloud 需要在提供方环境设定 `CODEX_CLOUD_ENV_ID`，Antigravity Remote 需要 `ANTIGRAVITY_PROJECT`。
+- Cursor Cloud、OpenHands Cloud、Gemini Web 和 Grok Bot 的现有适配器继续读取启动环境中的 API 密钥、邮件派发或 Webhook 配置。历史 `credentials.json` 也可加载白名单字段。登录中心只提供状态查看。
+- 登录中心监听本机回环地址。手动打开时运行 `cloud-acp setup --no-browser`，使用终端给出的本次启动链接。
 
 ## 三、9 个可用提供方（`--vendor` 参数）
 
@@ -118,26 +68,17 @@ Webhook 回调默认关闭（`CLOUD_ACP_WEBHOOK_PORT=0`）。Cursor 通过轮询
 
 ---
 
-## 五、全自动部署与升级（全部在 GitHub 上闭环搞定）
+## 五、发布和升级
 
-本项目已配置完整的 GitHub Actions CI/CD 流水线，无需任何第三方托管服务器：
-
-- **每次 Push / PR（`.github/workflows/ci.yml`）**：自动在 Node 22 上跑 TypeScript 严格类型检查与全套端到端测试。
-- **发布新版本（`.github/workflows/release.yml`）**：只要在 GitHub 上推送一个版本标签（例如 `git tag v0.1.1 && git push --tags`），或在 GitHub Actions 页面点击 **Run workflow**，GitHub 会自动编译、测试、打包 `cloud-acp.tgz` 及 SHA-256 校验文件，并更新固定的最新下载地址：
-  `https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`
-- **客户端一键升级**：
-  - 使用方式 A（`npx -y <latest URL>`）的用户：清一下 npx 缓存或重拉即用最新版；
-  - 使用方式 B（全局安装）的用户：在终端运行一行 **`cloud-acp upgrade`** 即可自动从 GitHub 最新 Release 原地升级。
-  - 升级使用当前 Node.js 安装中的 `npm-cli.js`。Windows 从 Node 所在目录的 `node_modules/npm/bin` 查找，macOS / Linux 从 Node 安装前缀的 `lib/node_modules/npm/bin` 查找。若当前 Node 安装把 npm 放在其他位置，可改用自带 npm 的 Node 安装，或自行执行 `npm i -g https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`。
-- **未来更进一步（全自动托管更新）**：版本稳定后，只需向官方 [`agentclientprotocol/registry`](https://github.com/agentclientprotocol/registry) 提交一个 JSON 注册 PR，T3 Code 就会直接在内置商店里搜到 `cloud-acp`，并自动后台静默检查更新与 SHA-256 校验。
-
----
+- [发布工作流](.github/workflows/release.yml) 构建和校验 Windows x64、macOS Intel / Apple Silicon、Linux x64 / ARM64 便携包，并生成带版本与 SHA-256 的 ACP Registry 清单。发布和 T3 支持范围见[技术调研](docs/t3-provider-research.md)。
+- 便携版升级时，从 GitHub 下载新版并解压到新目录，再更新 T3 的可执行文件和入口脚本路径。
+- 现有 npm 全局安装可继续执行 `cloud-acp upgrade`，命令通过当前 Node 安装的 npm 更新 `cloud-acp.tgz`。
 
 ## 六、常用诊断命令
 
 ```bash
-cloud-acp setup      # 打开浏览器可视化登录中心
+cloud-acp setup      # 打开 Cloud ACP 登录中心
 cloud-acp doctor     # 一键检测所有云端账号与 CLI 就绪状态
 cloud-acp sessions   # 查看所有持久化跨云会话与远端分支
-cloud-acp upgrade    # 从 GitHub Releases 一键升级到最新版
+cloud-acp upgrade    # 升级 npm 全局安装，或查看便携版下载入口
 ```

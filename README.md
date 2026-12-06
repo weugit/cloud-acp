@@ -71,7 +71,7 @@ curl -fsSL https://raw.githubusercontent.com/weugit/cloud-acp/main/install.sh | 
 | `cursor-cloud` | UI 修改、云端浏览器录屏验证 | REST API v1、动态拉模型列表、自动下载录屏/截图到 `.t3-artifacts/`、Worktree 自动水合、关闭自动归档省额度 |
 | `codex-cloud` | 后端逻辑、单测、严格代码审查 | 吃 ChatGPT 订阅额度、自动执行 `codex cloud apply` 水合进本地 Worktree |
 | `kiro-cloud` | Spec 驱动开发、大模块重构 | 持久化 `sess_<id>` 支持多轮续聊与远端分支水合 |
-| `antigravity-cloud` | Google 生态云端代理 | `agy --remote-agent --output-format stream-json` 实时流式输出 |
+| `antigravity-cloud` | Google 生态云端代理 | 配置 `ANTIGRAVITY_PROJECT` 为远端项目 ID，通过 `agy --remote-agent --project=<项目ID> -i` 启动，通过 `--conversation` 续接 |
 | `gemini-web` | **深度调研、大架构评审、长报告/代码** | 官方 Gmail `[T3-GEMINI-TASK]` 唤醒 Gemini 网页版 + 自动调 T3 MCP `t3_thread_read` 补上下文 + Git 分支 / Webhook / 文件三路自动回填 |
 | `openhands-cloud` | 需干净 Linux 沙箱的脏活/开源维护 | 吃 OpenHands 单人免费云沙箱 + BYOK 便宜模型 |
 | `grok-bot` | 定时巡检、Webhook 异步联动 | 对齐 `t3-grokbot-loop` 的 HMAC 签名 Webhook 与异步回调 |

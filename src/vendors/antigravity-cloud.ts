@@ -4,7 +4,7 @@ import { hydrateBranchIntoWorktree, inspectGitRepo } from "../core/worktree.js";
 
 /**
  * Google Antigravity Remote Agents ACP adapter.
- * Primary transport: `agy --remote-agent --project="<name>" -p "<prompt>" --output-format stream-json`
+ * Transport: `agy --remote-agent --project=<project-id> -i <prompt>`
  * Docs: https://antigravity.google/docs/cli/reference/
  */
 export class AntigravityCloudAdapter implements VendorAdapter {
@@ -19,8 +19,14 @@ export class AntigravityCloudAdapter implements VendorAdapter {
     supportsFollowUp: true,
   };
 
+  constructor(private readonly run: typeof runCommand = runCommand) {}
+
   private get bin(): string {
     return process.env.AGY_CLI_BIN || "agy";
+  }
+
+  private get projectId(): string | undefined {
+    return process.env.ANTIGRAVITY_PROJECT?.trim() || undefined;
   }
 
   defaultModel(): string {
@@ -37,6 +43,9 @@ export class AntigravityCloudAdapter implements VendorAdapter {
   }
 
   async healthCheck(): Promise<{ ok: boolean; details: string }> {
+    if (!this.projectId) {
+      return { ok: false, details: "ANTIGRAVITY_PROJECT must contain the remote project ID." };
+    }
     const ok = await isBinaryAvailable(this.bin);
     return ok
       ? { ok: true, details: `Found \`${this.bin}\` CLI in PATH.` }
@@ -47,37 +56,33 @@ export class AntigravityCloudAdapter implements VendorAdapter {
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
+    const project = this.projectId;
+    if (!project) {
+      throw new Error("ANTIGRAVITY_PROJECT must contain the remote project ID.");
+    }
     const gitInfo = await inspectGitRepo(ctx.session.cwd);
-    const project =
-      process.env.ANTIGRAVITY_PROJECT ||
-      gitInfo.ownerRepo?.split("/").pop() ||
-      "default";
 
     await ctx.emit.title(`Antigravity Remote: ${ctx.promptText.slice(0, 44)}`);
     await ctx.emit.thought(
       `[antigravity-cloud] Dispatching remote agent on project "${project}" (model: ${ctx.session.model})...\n`
     );
 
-    const args = [
-      "--remote-agent",
-      `--project=${project}`,
-      "--output-format",
-      "stream-json",
-    ];
+    const args = ["--remote-agent", `--project=${project}`];
     if (ctx.session.remoteTaskId) {
-      args.push("--resume", ctx.session.remoteTaskId);
+      args.push("--conversation", ctx.session.remoteTaskId);
     }
-    if (ctx.session.model) {
+    if (ctx.session.model && ctx.session.model !== "auto") {
       args.push("--model", ctx.session.model);
     }
-    args.push("-p", ctx.promptText);
+    // agy requires the initial interactive prompt as the value of -i.
+    args.push("-i", ctx.promptText);
 
     let streamedMessage = false;
     let detectedSessionId = ctx.session.remoteTaskId;
     let detectedBranch = ctx.session.remoteBranch;
     const rawFallbackLines: string[] = [];
 
-    const res = await runCommand(this.bin, args, {
+    const res = await this.run(this.bin, args, {
       cwd: ctx.session.cwd,
       signal: ctx.signal,
       timeoutMs: Number(process.env.ANTIGRAVITY_TIMEOUT_MS || 1800000),
@@ -110,20 +115,23 @@ export class AntigravityCloudAdapter implements VendorAdapter {
       },
     });
 
-    if (res.aborted) {
-      return { stopReason: "cancelled", remoteTaskId: detectedSessionId };
-    }
-    if (res.code !== 0) {
-      throw new Error(
-        `\`${this.bin} --remote-agent\` exited with code ${res.code}:\n${res.stderr || res.stdout}`
-      );
-    }
-
     if (detectedSessionId || detectedBranch) {
       await ctx.updateSession({
         remoteTaskId: detectedSessionId,
         remoteBranch: detectedBranch,
       });
+    }
+
+    if (res.aborted) {
+      return { stopReason: "cancelled", remoteTaskId: detectedSessionId };
+    }
+    if (res.timedOut) {
+      throw new Error(`Antigravity remote agent timed out on project ${project}.`);
+    }
+    if (res.code !== 0) {
+      throw new Error(
+        `\`${this.bin} --remote-agent\` exited with code ${res.code}:\n${res.stderr || res.stdout}`
+      );
     }
 
     let hydrationNote = "";

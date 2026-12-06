@@ -13,7 +13,7 @@
 | **Kiro Cloud** | `npx` | `-y`<br>`https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`<br>`--vendor`<br>`kiro-cloud` | 点 **Sign in** → 一键跳转浏览器 OAuth 登录 |
 | **Antigravity Remote** | `npx` | `-y`<br>`https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`<br>`--vendor`<br>`antigravity-cloud` | 点 **Sign in** → 一键跳转浏览器 OAuth 登录 |
 | **OpenHands Cloud** | `npx` | `-y`<br>`https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`<br>`--vendor`<br>`openhands-cloud` | 点 **Sign in** 跳转 `app.all-hands.dev` 粘贴 Key |
-| **Grok Bot** | `npx` | `-y`<br>`https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`<br>`--vendor`<br>`grok-bot`<br>`--webhook-port`<br>`18765` | 点 **Sign in** 填 Grok Bot Webhook URL |
+| **Grok Bot** | `npx` | `-y`<br>`https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz`<br>`--vendor`<br>`grok-bot` | 点 **Sign in** 填 Grok Bot Webhook URL，需要接收回调时参照 [README 的回调配置](../README.md#可选的-webhook-回调) |
 
 ## 方式 B：一行命令全局安装（启动秒开）
 

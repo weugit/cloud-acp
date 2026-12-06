@@ -46,6 +46,9 @@ export class KiroCloudAdapter implements VendorAdapter {
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
+    if (ctx.resumeRemoteTask) {
+      throw new Error(`Check Kiro Cloud session ${ctx.session.remoteTaskId} in Kiro. The CLI requires a new message to run a headless turn.`);
+    }
     const gitInfo = await inspectGitRepo(ctx.session.cwd);
     const args = ["chat", "--v3", "--no-interactive", "--cloud"];
 
@@ -67,25 +70,16 @@ export class KiroCloudAdapter implements VendorAdapter {
     if (ctx.session.model && ctx.session.model !== "auto") {
       args.push("--model", ctx.session.model);
     }
-    args.push(ctx.promptText);
-
+    await ctx.beforeRemoteSubmit?.();
     const res = await runCommand(this.bin, args, {
       cwd: ctx.session.cwd,
+      stdin: ctx.promptText,
       signal: ctx.signal,
       timeoutMs: Number(process.env.KIRO_CLOUD_TIMEOUT_MS || 1800000),
       onStderrLine: (line) => {
         if (line.trim()) void ctx.emit.thought(`[kiro-cloud] ${line}\n`);
       },
     });
-
-    if (res.aborted) {
-      return { stopReason: "cancelled", remoteTaskId: ctx.session.remoteTaskId };
-    }
-    if (res.code !== 0) {
-      throw new Error(
-        `\`${this.bin}\` exited with code ${res.code}:\n${res.stderr || res.stdout}`
-      );
-    }
 
     const combined = `${res.stdout}\n${res.stderr}`;
     const sessMatch = combined.match(/\b(sess_[a-zA-Z0-9_-]+)\b/);
@@ -96,6 +90,14 @@ export class KiroCloudAdapter implements VendorAdapter {
 
     if (remoteTaskId || remoteBranch) {
       await ctx.updateSession({ remoteTaskId, remoteBranch });
+    }
+
+    if (res.aborted) return { stopReason: "cancelled", remoteTaskId };
+    if (res.timedOut) throw new Error(`Kiro Cloud session ${remoteTaskId ?? ""} timed out.`);
+    if (res.code !== 0) {
+      throw new Error(
+        `\`${this.bin}\` exited with code ${res.code}:\n${res.stderr || res.stdout}`
+      );
     }
 
     let hydrationNote = "";

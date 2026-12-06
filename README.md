@@ -69,13 +69,26 @@ curl -fsSL https://raw.githubusercontent.com/weugit/cloud-acp/main/install.sh | 
 | :--- | :--- | :--- |
 | `smart-router` | **日常首选（一个顶六个）** | 自动按任务意图分流（前端→Cursor、审查→Codex、Spec→Kiro、深研→Gemini Web、容器脏活→OpenHands），遇 429 自动冷却并切下一家 |
 | `cursor-cloud` | UI 修改、云端浏览器录屏验证 | REST API v1、动态拉模型列表、自动下载录屏/截图到 `.t3-artifacts/`、Worktree 自动水合、关闭自动归档省额度 |
-| `codex-cloud` | 后端逻辑、单测、严格代码审查 | 吃 ChatGPT 订阅额度、自动执行 `codex cloud apply` 水合进本地 Worktree |
+| `codex-cloud` | 后端逻辑、单测、严格代码审查 | 配置 `CODEX_CLOUD_ENV_ID`，等待任务完成后将补丁应用到本地 Worktree |
 | `kiro-cloud` | Spec 驱动开发、大模块重构 | 持久化 `sess_<id>` 支持多轮续聊与远端分支水合 |
-| `antigravity-cloud` | Google 生态云端代理 | `agy --remote-agent --output-format stream-json` 实时流式输出 |
-| `gemini-web` | **深度调研、大架构评审、长报告/代码** | 官方 Gmail `[T3-GEMINI-TASK]` 唤醒 Gemini 网页版 + 自动调 T3 MCP `t3_thread_read` 补上下文 + Git 分支 / Webhook / 文件三路自动回填 |
+| `antigravity-cloud` | Google 生态云端代理 | 配置 `ANTIGRAVITY_PROJECT` 为远端项目 ID，通过 `agy --remote-agent --project=<项目ID> -i` 启动，通过 `--conversation` 续接 |
+| `gemini-web` | **深度调研、大架构评审、长报告/代码** | Gmail `[T3-GEMINI-TASK]` 触发，T3 MCP 补充上下文，支持 Git 分支、结果文件和可选的签名回调 |
 | `openhands-cloud` | 需干净 Linux 沙箱的脏活/开源维护 | 吃 OpenHands 单人免费云沙箱 + BYOK 便宜模型 |
-| `grok-bot` | 定时巡检、Webhook 异步联动 | 对齐 `t3-grokbot-loop` 的 HMAC 签名 Webhook 与异步回调 |
+| `grok-bot` | 定时巡检、Webhook 异步联动 | 触发 Grok Bot Routine，可选接收签名回调 |
 | `mock` | 10 秒零凭证连通性测试 | 无需任何账号即可验证 T3 / DSH / Orca / Zed 接入是否正常 |
+
+Windows 上如果 PATH 里只有 Codex 的 `.cmd` 启动脚本，将 `CODEX_CLI_BIN` 设置为原生 `codex.exe` 的完整路径。
+
+### 可选的 Webhook 回调
+
+Webhook 回调默认关闭（`CLOUD_ACP_WEBHOOK_PORT=0`）。Cursor 通过轮询查询进度，Gemini Web 通过 Git 分支或结果文件收取结果，Grok Bot 返回触发请求的响应。
+
+为云端发送方启用回调时，在提供方环境中设置以下变量。
+
+- `CLOUD_ACP_WEBHOOK_PORT=18765` 启用监听，也可用 `--webhook-port 18765` 指定端口。
+- `CLOUD_ACP_WEBHOOK_HOST` 默认是 `127.0.0.1`。同机反向代理可沿用默认值，代理在另一台机器或容器时可配置它能访问的监听地址。
+- `CLOUD_ACP_WEBHOOK_PUBLIC_URL` 设为云端可访问的 HTTPS 基础地址，例如 `https://callbacks.example.com`，并将回调请求转发到监听端口。若公网地址包含路径前缀，代理转发时须去掉前缀。
+- `CLOUD_ACP_WEBHOOK_SECRET` 必填。回调方用相同密钥对原始 HTTP 请求体计算 HMAC-SHA256，以十六进制值填写 `X-Webhook-Signature`。未配置密钥时服务拒绝启动，签名缺失或无效的请求返回 HTTP 401。
 
 ---
 

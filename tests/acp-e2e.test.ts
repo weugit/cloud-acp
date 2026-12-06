@@ -196,7 +196,10 @@ setTimeout(async () => {
 
   const prevCmd = process.env.GEMINI_WEB_DISPATCH_CMD;
   const prevPoll = process.env.GEMINI_WEB_POLL_INTERVAL_MS;
-  process.env.GEMINI_WEB_DISPATCH_CMD = `${process.execPath} ${dispatchScript}`;
+  const quote = (arg: string) => process.platform === "win32"
+    ? `"${arg}"`
+    : `'${arg.replace(/'/g, "'\\''")}'`;
+  process.env.GEMINI_WEB_DISPATCH_CMD = `${quote(process.execPath)} ${quote(dispatchScript)}`;
   process.env.GEMINI_WEB_POLL_INTERVAL_MS = "1000";
 
   try {

@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import { StringDecoder } from "node:string_decoder";
 
 export interface RunCommandOptions {
   cwd?: string;
@@ -29,13 +32,10 @@ export function runCommand(
   options: RunCommandOptions = {}
 ): Promise<RunCommandResult> {
   return new Promise((resolve, reject) => {
-    const useShell =
-      options.shell ?? (process.platform === "win32" && !command.toLowerCase().endsWith(".exe"));
-
     const child = spawn(command, args, {
       cwd: options.cwd,
       env: options.env ? { ...process.env, ...options.env } : process.env,
-      shell: useShell,
+      shell: options.shell ?? false,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -47,12 +47,14 @@ export function runCommand(
     let timedOut = false;
     let aborted = false;
     let settled = false;
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
 
     const killChild = () => {
       try {
         child.kill("SIGTERM");
         setTimeout(() => {
-          if (!child.killed) {
+          if (child.exitCode === null && child.signalCode === null) {
             try {
               child.kill("SIGKILL");
             } catch {
@@ -86,7 +88,7 @@ export function runCommand(
     }
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
+      const text = stdoutDecoder.write(chunk);
       stdout += text;
       if (options.onStdoutLine) {
         outBuf += text;
@@ -97,7 +99,7 @@ export function runCommand(
     });
 
     child.stderr?.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
+      const text = stderrDecoder.write(chunk);
       stderr += text;
       if (options.onStderrLine) {
         errBuf += text;
@@ -107,10 +109,9 @@ export function runCommand(
       }
     });
 
-    if (options.stdin !== undefined) {
-      child.stdin?.write(options.stdin);
-    }
-    child.stdin?.end();
+    // Some CLIs exit before consuming input. Their exit result carries the error.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(options.stdin);
 
     const cleanup = () => {
       if (timer) clearTimeout(timer);
@@ -128,6 +129,12 @@ export function runCommand(
       if (settled) return;
       settled = true;
       cleanup();
+      const outTail = stdoutDecoder.end();
+      const errTail = stderrDecoder.end();
+      stdout += outTail;
+      stderr += errTail;
+      outBuf += outTail;
+      errBuf += errTail;
       if (outBuf && options.onStdoutLine) options.onStdoutLine(outBuf);
       if (errBuf && options.onStderrLine) options.onStderrLine(errBuf);
       resolve({ code, stdout, stderr, timedOut, aborted });
@@ -137,8 +144,15 @@ export function runCommand(
 
 export async function isBinaryAvailable(binary: string): Promise<boolean> {
   try {
-    const checkCmd = process.platform === "win32" ? "where" : "which";
-    const res = await runCommand(checkCmd, [binary], { timeoutMs: 3000 });
+    const windows = process.platform === "win32";
+    if (windows && /\.(cmd|bat)$/i.test(binary)) return false;
+    if (windows ? /[\\/]/.test(binary) : binary.includes("/")) {
+      await access(binary, constants.X_OK);
+      return (await stat(binary)).isFile();
+    }
+    const checkCmd = windows ? "where.exe" : "which";
+    const name = windows && !/\.(exe|com)$/i.test(binary) ? `${binary}.exe` : binary;
+    const res = await runCommand(checkCmd, [name], { timeoutMs: 3000 });
     return res.code === 0;
   } catch {
     return false;

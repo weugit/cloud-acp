@@ -1,4 +1,5 @@
 import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
+import { remoteSubmissionHttpError } from "../core/types.js";
 import { hydrateBranchIntoWorktree, inspectGitRepo } from "../core/worktree.js";
 
 /**
@@ -68,6 +69,7 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
     const gitInfo = await inspectGitRepo(ctx.session.cwd);
     let conversationId = ctx.session.remoteTaskId;
 
+    if (ctx.resumeRemoteTask && !conversationId) throw new Error("OpenHands conversation ID is required to resume.");
     if (!conversationId) {
       await ctx.emit.title(`OpenHands Cloud: ${ctx.promptText.slice(0, 44)}`);
       await ctx.emit.thought(
@@ -78,6 +80,7 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
         ...(gitInfo.ownerRepo ? { selected_repository: gitInfo.ownerRepo } : {}),
         ...(gitInfo.branch ? { selected_branch: gitInfo.branch } : {}),
       };
+      await ctx.beforeRemoteSubmit?.();
       const res = await fetch(`${this.apiUrl}/api/conversations`, {
         method: "POST",
         headers: this.headers(),
@@ -85,7 +88,7 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
         signal: ctx.signal,
       });
       if (!res.ok) {
-        throw new Error(`OpenHands create conversation failed (HTTP ${res.status}): ${await res.text()}`);
+        throw remoteSubmissionHttpError(res.status, `OpenHands create conversation failed (HTTP ${res.status}): ${await res.text()}`);
       }
       const data = (await res.json()) as Record<string, unknown>;
       conversationId = String(data.conversation_id ?? data.id ?? "");
@@ -96,10 +99,11 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
         remoteTaskId: conversationId,
         remoteUrl: `${this.apiUrl}/conversations/${conversationId}`,
       });
-    } else {
+    } else if (!ctx.resumeRemoteTask) {
       await ctx.emit.thought(
         `[openhands-cloud] Sending follow-up message to conversation ${conversationId}...\n`
       );
+      await ctx.beforeRemoteSubmit?.();
       const msgRes = await fetch(
         `${this.apiUrl}/api/conversations/${encodeURIComponent(conversationId)}/message`,
         {
@@ -110,7 +114,7 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
         }
       );
       if (!msgRes.ok) {
-        throw new Error(`OpenHands follow-up failed (HTTP ${msgRes.status}): ${await msgRes.text()}`);
+        throw remoteSubmissionHttpError(msgRes.status, `OpenHands follow-up failed (HTTP ${msgRes.status}): ${await msgRes.text()}`);
       }
     }
 
@@ -120,6 +124,7 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
 
     let remoteBranch: string | undefined;
     let lastSummary = "";
+    let completed = false;
 
     while (Date.now() < deadline) {
       if (ctx.signal.aborted) {
@@ -135,6 +140,7 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
         if (typeof info.branch === "string") remoteBranch = info.branch;
         if (typeof info.summary === "string") lastSummary = info.summary;
         if (["STOPPED", "FINISHED", "COMPLETED", "AWAITING_USER_INPUT"].includes(status)) {
+          completed = true;
           break;
         }
         if (["ERROR", "FAILED"].includes(status)) {
@@ -144,6 +150,9 @@ export class OpenHandsCloudAdapter implements VendorAdapter {
       }
       await new Promise((r) => setTimeout(r, pollIntervalMs));
     }
+
+    if (ctx.signal.aborted) return { stopReason: "cancelled", remoteTaskId: conversationId };
+    if (!completed) throw new Error(`OpenHands conversation ${conversationId} timed out after ${timeoutMs} ms.`);
 
     let hydrationNote = "";
     if (remoteBranch && gitInfo.isGitRepo) {

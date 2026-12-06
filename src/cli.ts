@@ -88,6 +88,7 @@ async function runSelfUpgrade(): Promise<void> {
   process.stdout.write(`正在从 GitHub Releases 拉取最新版 cloud-acp...\n  ${GITHUB_RELEASE_TGZ}\n\n`);
   const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
   const res = await runCommand(npmBin, ["install", "-g", GITHUB_RELEASE_TGZ], {
+    shell: process.platform === "win32",
     timeoutMs: 180000,
     onStdoutLine: (l) => process.stdout.write(`${l}\n`),
     onStderrLine: (l) => process.stderr.write(`${l}\n`),
@@ -163,9 +164,15 @@ async function main(): Promise<void> {
   const vendor = resolveVendor(vendorId, ledger);
 
   const port = args.webhookPort ?? Number(process.env.CLOUD_ACP_WEBHOOK_PORT || 0);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error("Set --webhook-port or CLOUD_ACP_WEBHOOK_PORT to an integer between 0 and 65535.");
+  }
   let webhookServer: LocalWebhookServer | undefined;
   if (port > 0) {
-    webhookServer = new LocalWebhookServer(port, process.env.CLOUD_ACP_WEBHOOK_SECRET);
+    webhookServer = new LocalWebhookServer(port, process.env.CLOUD_ACP_WEBHOOK_SECRET, {
+      listenHost: process.env.CLOUD_ACP_WEBHOOK_HOST,
+      publicBaseUrl: process.env.CLOUD_ACP_WEBHOOK_PUBLIC_URL,
+    });
     await webhookServer.start();
   }
 

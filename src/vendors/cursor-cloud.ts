@@ -1,3 +1,4 @@
+import { remoteSubmissionHttpError } from "../core/types.js";
 import type {
   ModelChoice,
   SessionRecord,
@@ -112,6 +113,7 @@ export class CursorCloudAdapter implements VendorAdapter {
     let targetBranch = ctx.session.remoteBranch;
     let agentUrl = ctx.session.remoteUrl;
 
+    if (ctx.resumeRemoteTask && !agentId) throw new Error("Cursor Cloud agent ID is required to resume.");
     if (!agentId) {
       if (!gitInfo.remoteUrl) {
         throw new Error(
@@ -137,14 +139,14 @@ export class CursorCloudAdapter implements VendorAdapter {
         createPayload.model = ctx.session.model;
       }
       if (ctx.webhookBaseUrl) {
+        const secret = process.env.CLOUD_ACP_WEBHOOK_SECRET?.trim();
         createPayload.webhook = {
           url: `${ctx.webhookBaseUrl}/callback/${encodeURIComponent(ctx.session.sessionId)}`,
-          ...(process.env.CLOUD_ACP_WEBHOOK_SECRET
-            ? { secret: process.env.CLOUD_ACP_WEBHOOK_SECRET }
-            : {}),
+          ...(secret ? { secret } : {}),
         };
       }
 
+      await ctx.beforeRemoteSubmit?.();
       const res = await fetch(`${this.baseUrl}/v1/agents`, {
         method: "POST",
         headers: this.authHeaders(),
@@ -153,7 +155,7 @@ export class CursorCloudAdapter implements VendorAdapter {
       });
       if (!res.ok) {
         const body = await res.text();
-        throw new Error(`Cursor Cloud POST /v1/agents failed (HTTP ${res.status}): ${body}`);
+        throw remoteSubmissionHttpError(res.status, `Cursor Cloud POST /v1/agents failed (HTTP ${res.status}): ${body}`);
       }
       const created = (await res.json()) as Record<string, unknown>;
       agentId = String(created.id ?? created.agentId ?? "");
@@ -170,8 +172,9 @@ export class CursorCloudAdapter implements VendorAdapter {
         remoteUrl: agentUrl,
       });
       await ctx.emit.thought(`[cursor-cloud] Created agent ${agentId} (${agentUrl}). Waiting for completion...\n`);
-    } else {
+    } else if (!ctx.resumeRemoteTask) {
       await ctx.emit.thought(`[cursor-cloud] Sending follow-up prompt to existing agent ${agentId}...\n`);
+      await ctx.beforeRemoteSubmit?.();
       const followRes = await fetch(`${this.baseUrl}/v1/agents/${encodeURIComponent(agentId)}/followup`, {
         method: "POST",
         headers: this.authHeaders(),
@@ -180,7 +183,7 @@ export class CursorCloudAdapter implements VendorAdapter {
       });
       if (!followRes.ok) {
         const body = await followRes.text();
-        throw new Error(`Cursor Cloud follow-up failed (HTTP ${followRes.status}): ${body}`);
+        throw remoteSubmissionHttpError(followRes.status, `Cursor Cloud follow-up failed (HTTP ${followRes.status}): ${body}`);
       }
     }
 
@@ -191,6 +194,7 @@ export class CursorCloudAdapter implements VendorAdapter {
 
     let finalState: Record<string, unknown> = {};
     let tick = 0;
+    let completed = false;
 
     while (Date.now() < deadline) {
       if (ctx.signal.aborted) {
@@ -212,6 +216,7 @@ export class CursorCloudAdapter implements VendorAdapter {
       if (typeof targetObj.url === "string") agentUrl = targetObj.url;
 
       if (["FINISHED", "COMPLETED", "IDLE", "AWAITING_FOLLOWUP"].includes(status)) {
+        completed = true;
         break;
       }
       if (["FAILED", "ERROR", "CANCELLED", "EXPIRED"].includes(status)) {
@@ -233,6 +238,9 @@ export class CursorCloudAdapter implements VendorAdapter {
         await sleep(pollIntervalMs, ctx.signal);
       }
     }
+
+    if (ctx.signal.aborted) return { stopReason: "cancelled", remoteTaskId: agentId };
+    if (!completed) throw new Error(`Cursor Cloud agent ${agentId} timed out after ${timeoutMs} ms.`);
 
     // Fetch conversation summary & artifacts best-effort
     const conversationText = await this.fetchConversationSummary(agentId, ctx.signal);

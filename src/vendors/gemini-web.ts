@@ -38,7 +38,7 @@ export class GeminiWebAdapter implements VendorAdapter {
     resumeSession: true,
     supportsStreamingThought: true,
     supportsWorktreeHydration: true,
-    supportsFollowUp: true,
+    supportsFollowUp: false,
   };
 
   defaultModel(): string {
@@ -92,9 +92,12 @@ export class GeminiWebAdapter implements VendorAdapter {
   }
 
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
-    const taskId = `gw-${crypto.randomUUID().slice(0, 10)}`;
+    const taskId = ctx.resumeRemoteTask
+      ? ctx.session.remoteTaskId
+      : `gw-${crypto.randomUUID().slice(0, 10)}`;
+    if (!taskId) throw new Error("Gemini Web task ID is required to resume.");
     const gitInfo = await inspectGitRepo(ctx.session.cwd);
-    const expectedBranch = `${this.branchPrefix}${taskId}`;
+    const expectedBranch = (ctx.resumeRemoteTask ? ctx.session.remoteBranch : undefined) ?? `${this.branchPrefix}${taskId}`;
     const resultRelPath = `.cloud-acp/results/${taskId}.md`;
     const resultAbsPath = path.join(ctx.session.cwd, resultRelPath);
     const t3ThreadId =
@@ -104,17 +107,6 @@ export class GeminiWebAdapter implements VendorAdapter {
     const callbackUrl = ctx.webhookBaseUrl
       ? `${ctx.webhookBaseUrl}/callback/${encodeURIComponent(taskId)}`
       : undefined;
-
-    await ctx.emit.title(`Gemini Web: ${ctx.promptText.slice(0, 48)}`);
-    await ctx.updateSession({
-      remoteTaskId: taskId,
-      remoteBranch: expectedBranch,
-      metadata: {
-        lastTaskId: taskId,
-        expectedBranch,
-        resultRelPath,
-      },
-    });
 
     const subject = `${this.subjectPrefix} ${taskId} ${ctx.promptText.slice(0, 56).replace(/\s+/g, " ")}`;
     const envelope = {
@@ -148,14 +140,22 @@ export class GeminiWebAdapter implements VendorAdapter {
       `3. Optionally notify T3 Code directly via T3 MCP \`t3_thread_send\` (if t3ThreadId is set) with \`TASK_DONE:${taskId}\`.`,
     ].join("\n");
 
-    await ctx.emit.thought(
-      `[gemini-web] Dispatching official email trigger \`${subject}\`...\n`
-    );
-    await this.dispatchEmail({ subject, body: emailBody, envelope, signal: ctx.signal });
+    if (!ctx.resumeRemoteTask) {
+      await ctx.emit.title(`Gemini Web: ${ctx.promptText.slice(0, 48)}`);
+      await ctx.emit.thought(`[gemini-web] Dispatching official email trigger \`${subject}\`...\n`);
+      const health = await this.healthCheck();
+      if (!health.ok) throw new Error(health.details);
+      await ctx.updateSession({
+        remoteTaskId: taskId,
+        remoteBranch: expectedBranch,
+        metadata: { lastTaskId: taskId, expectedBranch, resultRelPath },
+      });
+      await this.dispatchEmail({ subject, body: emailBody, envelope, signal: ctx.signal });
+    }
 
     await ctx.emit.thought(
       [
-        `[gemini-web] Trigger sent! Waiting for Gemini Web Tasks to complete \`${taskId}\`.`,
+        `[gemini-web] Waiting for Gemini Web Tasks to complete \`${taskId}\`.`,
         `  - Expected Git branch: \`${expectedBranch}\``,
         `  - Expected result file: \`${resultRelPath}\``,
         ...(callbackUrl ? [`  - Local webhook callback: \`${callbackUrl}\``] : []),
@@ -242,6 +242,9 @@ export class GeminiWebAdapter implements VendorAdapter {
     }
 
     if (detectedBy === "timeout") {
+      if (ctx.beforeRemoteSubmit) {
+        throw new Error(`Gemini Web task ${taskId} timed out after ${timeoutMs} ms.`);
+      }
       await ctx.emit.message(
         [
           `[Gemini Web] Task \`${taskId}\` was dispatched via email (\`${subject}\`) but did not finish within ${Math.round(timeoutMs / 1000)}s.`,

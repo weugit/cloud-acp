@@ -5,3 +5,7 @@ dist/
 .cloud-acp/
 *.log
 tmp/
+
+# Windows install helper (Go + Wails) build output
+installer/packaging/bin/
+installer/frontend/wailsjs/

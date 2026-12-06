@@ -1,0 +1,46 @@
+{
+  "theme": "dark",
+  "unknownFutureKey": {"nested": [1, 2, {"x": null}], "flag": true},
+  "providerInstances": {
+    "acpRegistry_deepseek_harness": {
+      "driver": "acpRegistry",
+      "displayName": "DeepSeek Harness",
+      "enabled": true,
+      "environment": [{"name": "ELECTRON_RUN_AS_NODE", "value": "1", "sensitive": false}],
+      "config": {
+        "source": "local",
+        "commandPath": "D:\\Win\\DeepSeek Harness\\DeepSeek Harness.exe",
+        "commandArgs": ["--expose-internals", "D:\\Win\\DeepSeek Harness\\resources\\app.asar\\dsh\\lib\\cli.js", "--profile", "acp"]
+      }
+    },
+    "opencode_wesoft_gemini": {
+      "driver": "opencode",
+      "enabled": true,
+      "environment": [{"name": "GEMINI_API_KEY", "value": "", "sensitive": true}]
+    },
+    "acpRegistry_cloud_acp": {
+      "driver": "acpRegistry",
+      "displayName": "cloud-acp",
+      "enabled": true,
+      "environment": [],
+      "config": {
+        "source": "local",
+        "commandPath": "C:\\Program Files\\nodejs\\node.exe",
+        "commandArgs": ["C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js", "-y", "https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz", "--vendor", "smart-router"]
+      }
+    },
+    "acpRegistry_cloud_acp_zero_dep": {
+      "driver": "acpRegistry",
+      "displayName": "cloud-acp zero-dep",
+      "enabled": true,
+      "environment": [{"name": "CLOUD_ACP_HOME", "value": "", "sensitive": true}],
+      "config": {
+        "source": "local",
+        "commandPath": "D:\\Codex\\Open\\cloud-acp\\tmp\\t3-portable\\node.exe",
+        "commandArgs": ["D:\\Codex\\Open\\cloud-acp\\tmp\\t3-portable\\dist\\src\\cli.js", "--vendor", "smart-router"]
+      }
+    }
+  },
+  "numbers": 12345678901234567890,
+  "unicode": "中文 \u00e9 \ud83d\ude00"
+}

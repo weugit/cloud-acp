@@ -1,0 +1,7 @@
+{
+  // user comment
+  "theme": "light", /* inline */
+  "providerInstances": {
+    "codex": { "driver": "codex", "enabled": true, },
+  },
+}

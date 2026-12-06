@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cloud-acp 安装助手</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><strong>cloud-acp</strong> 安装助手 <span id="ver" class="muted"></span></div>
+    <button id="btn-uninstall" class="ghost danger" data-testid="open-uninstall">卸载</button>
+  </header>
+  <ol class="stepper" id="stepper">
+    <li data-step="1">环境检测</li>
+    <li data-step="2">安装文件</li>
+    <li data-step="3">登录</li>
+    <li data-step="4">完成</li>
+  </ol>
+  <main>
+    <section id="step-1" class="step">
+      <h2>环境检测</h2>
+      <ul class="checks">
+        <li id="chk-t3"><span class="dot"></span><div><b>T3 Code</b><p class="detail"></p></div></li>
+        <li id="chk-node"><span class="dot"></span><div><b>Node 运行时</b><p class="detail"></p></div></li>
+        <li id="chk-net"><span class="dot"></span><div><b>网络（GitHub）</b><p class="detail"></p></div></li>
+      </ul>
+      <div id="block-1" class="alert error hidden" data-testid="block-1"></div>
+      <div class="actions">
+        <button id="btn-recheck" class="ghost">重新检测</button>
+        <button id="btn-next-1" disabled>下一步</button>
+      </div>
+    </section>
+
+    <section id="step-2" class="step hidden">
+      <h2>安装文件</h2>
+      <p>把自带 Node 22 的 cloud-acp 便携包解压到 <code id="install-dir"></code>，无需管理员权限。</p>
+      <div id="pkg-status" class="card"></div>
+      <div id="msg-2" class="alert hidden"></div>
+      <div class="actions">
+        <button id="btn-back-2" class="ghost">上一步</button>
+        <button id="btn-install">安装便携包</button>
+        <button id="btn-next-2" disabled>下一步</button>
+      </div>
+    </section>
+
+    <section id="step-3" class="step hidden">
+      <h2>登录</h2>
+      <p class="muted">在系统浏览器中完成授权。也可以跳过，稍后在 T3 的实例卡片上点“登录”。</p>
+      <div id="providers" class="providers"></div>
+      <div id="msg-3" class="alert hidden"></div>
+      <div class="actions">
+        <button id="btn-back-3" class="ghost">上一步</button>
+        <button id="btn-next-3">下一步</button>
+      </div>
+    </section>
+
+    <section id="step-4" class="step hidden">
+      <h2>完成</h2>
+      <div class="card">
+        <label class="check"><input type="checkbox" id="chk-register" data-testid="register-checkbox"> 注册到 T3</label>
+        <p class="muted">勾选后会先备份 <code id="settings-path"></code>，再只写入条目 <code>acpRegistry_cloud_acp_local</code>，不改动其他提供方。T3 会自动重新加载。</p>
+        <details id="plan-details"><summary>将写入的内容</summary><pre id="plan-entry"></pre><p id="plan-node" class="muted"></p></details>
+      </div>
+      <div id="conflict" class="alert warn hidden" data-testid="conflict">
+        <p>T3 里已经有 <code>acpRegistry_cloud_acp_local</code>，内容和这次不同：</p>
+        <pre id="conflict-existing"></pre>
+        <button id="btn-overwrite" class="danger">覆盖这个条目</button>
+        <button id="btn-keep" class="ghost">保留原条目</button>
+      </div>
+      <div id="msg-4" class="alert hidden"></div>
+      <div class="card">
+        <b>更新</b>
+        <p id="update-status" class="muted">从 GitHub Releases（weugit/cloud-acp）检查新版本。</p>
+        <button id="btn-check-update" class="ghost">检查更新</button>
+        <button id="btn-apply-update" class="ghost hidden">下载并安装</button>
+      </div>
+      <div class="actions">
+        <button id="btn-back-4" class="ghost">上一步</button>
+        <button id="btn-finish">完成</button>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dlg-uninstall">
+    <h3>卸载 cloud-acp</h3>
+    <p>只删除 T3 里本程序添加的 <code>acpRegistry_cloud_acp_local</code>（会先备份），不会动其他提供方和 T3 的密钥。</p>
+    <label class="check"><input type="checkbox" id="chk-remove-files"> 同时删除已解压的文件</label>
+    <div class="actions">
+      <button id="btn-cancel-uninstall" class="ghost">取消</button>
+      <button id="btn-confirm-uninstall" class="danger">卸载</button>
+    </div>
+  </dialog>
+  <div id="toast" class="alert hidden" data-testid="toast"></div>
+  <script src="main.js"></script>
+</body>
+</html>

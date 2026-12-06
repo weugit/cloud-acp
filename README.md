@@ -61,6 +61,8 @@ curl -fsSL https://raw.githubusercontent.com/weugit/cloud-acp/main/install.sh | 
    - 保存在本机 `~/.cloud-acp/credentials.json`（权限 `0600`，绝不上传云端）。
    - 不需要在 T3 Code、DeepSeek Harness、Orca、OpenHands、Zed 里重复填环境变量。
 
+设置页仅监听本机回环地址，每次启动都会生成新令牌。请保留自动打开的完整链接。需要手动打开时，运行 `cloud-acp setup --no-browser`，在本机浏览器打开终端显示的完整链接。链接只在本次启动期间有效。
+
 ---
 
 ## 三、9 个可用提供方（`--vendor` 参数）

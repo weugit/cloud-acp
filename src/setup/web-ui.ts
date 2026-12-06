@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import { loadCredentialsSync, maskSecret, saveCredentials } from "../core/credentials.js";
 import { SessionLedger } from "../core/ledger.js";
 import { runCommand } from "../core/subprocess.js";
 import type { VendorId } from "../core/types.js";
-import { createAllVendors } from "../vendors/index.js";
+import { ALL_VENDOR_IDS, createAllVendors } from "../vendors/index.js";
 
 const GITHUB_RELEASE_TGZ =
   "https://github.com/weugit/cloud-acp/releases/latest/download/cloud-acp.tgz";
@@ -38,16 +39,17 @@ const CLI_OAUTH_ACTIONS: Record<string, OAuthAction> = {
 };
 
 export function openInBrowser(url: string): void {
+  const manualHint = () => process.stderr.write("无法自动打开浏览器。请重新运行 cloud-acp setup --no-browser 获取手动打开链接。\n");
   try {
-    if (process.platform === "win32") {
-      spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
-    } else if (process.platform === "darwin") {
-      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
-    } else {
-      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
-    }
+    const options = { detached: true, stdio: "ignore" } as const;
+    const child = process.platform === "win32"
+      ? spawn("cmd", ["/c", "start", "", url], options)
+      : spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], options);
+    child.once("error", manualHint);
+    child.once("exit", (code) => { if (code !== 0) manualHint(); });
+    child.unref();
   } catch {
-    // Fallback: URL is always printed to terminal/stderr for manual click or mobile auth
+    manualHint();
   }
 }
 
@@ -57,14 +59,10 @@ export interface SetupServerOptions {
   openBrowser?: boolean;
 }
 
-/**
- * Launches a zero-dependency local visual setup & browser login web UI.
- * Invoked automatically when clicking "Sign in" inside T3 Code (`cloud-acp --login`)
- * or when running `cloud-acp setup`.
- */
-export async function runVisualSetupServer(options: SetupServerOptions = {}): Promise<void> {
+export async function startSetupServer(options: Pick<SetupServerOptions, "focusVendor" | "port"> = {}) {
   const ledger = new SessionLedger();
-  const focusVendor = options.focusVendor || "smart-router";
+  const focusVendor = ALL_VENDOR_IDS.find((id) => id === options.focusVendor) ?? "smart-router";
+  const token = randomBytes(32);
 
   let resolveDone!: () => void;
   const donePromise = new Promise<void>((resolve) => {
@@ -72,15 +70,32 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
   });
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url || "/", "http://127.0.0.1");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    const addr = server.address();
+    const port = addr && typeof addr === "object" ? addr.port : 0;
+    const { host, origin } = req.headers;
+    if ((host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) ||
+        (origin !== undefined && origin !== `http://${host}`)) {
+      res.writeHead(403).end();
+      return;
+    }
 
-    if (req.method === "GET" && url.pathname === "/") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    const pathname = req.url?.split("?", 1)[0];
+    if (req.method === "GET" && pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY" });
       res.end(renderSetupHtml(focusVendor));
       return;
     }
 
-    if (req.method === "GET" && url.pathname === "/api/status") {
+    const provided = req.headers["x-cloud-acp-setup-token"];
+    if (typeof provided !== "string" || !/^[0-9a-f]{64}$/.test(provided) ||
+        !timingSafeEqual(token, Buffer.from(provided, "hex"))) {
+      res.writeHead(401).end();
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/status") {
       const vendors = createAllVendors(ledger);
       const saved = loadCredentialsSync();
       const statuses: Array<{ id: string; name: string; ok: boolean; details: string }> = [];
@@ -97,7 +112,7 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/api/save") {
+    if (req.method === "POST" && pathname === "/api/save") {
       const body = await readJsonBody(req);
       const patch: Record<string, string | null> = {};
       for (const [k, v] of Object.entries(body)) {
@@ -115,7 +130,7 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/api/cli-login") {
+    if (req.method === "POST" && pathname === "/api/cli-login") {
       const body = await readJsonBody(req);
       const vendor = String(body.vendor || "");
       const action = CLI_OAUTH_ACTIONS[vendor];
@@ -149,7 +164,7 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/api/done") {
+    if (req.method === "POST" && pathname === "/api/done") {
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ ok: true }));
       setTimeout(() => resolveDone(), 150);
@@ -161,28 +176,46 @@ export async function runVisualSetupServer(options: SetupServerOptions = {}): Pr
   });
 
   await new Promise<void>((resolve, reject) => {
-    server.on("error", reject);
-    server.listen(options.port ?? 0, "127.0.0.1", () => resolve());
+    server.once("error", reject);
+    server.listen(options.port ?? 0, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      resolve();
+    });
   });
 
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : 0;
-  const setupUrl = `http://127.0.0.1:${port}/`;
+  return {
+    url: `http://127.0.0.1:${port}/#token=${token.toString("hex")}`,
+    done: donePromise,
+    finish: resolveDone,
+    close: () => new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections();
+    }),
+  };
+}
 
-  // Print clean URL so T3 Code's terminal/mobile sign-in UI surfaces a clickable link
-  process.stdout.write(`\nCloud ACP 可视化登录与配置面板已启动：\n  ${setupUrl}\n\n`);
-  process.stdout.write(`浏览器将自动打开；如未自动弹出请点击上方链接。完成后点击页面右上角“完成登录”即可返回 T3 Code。\n`);
+/** Launches the local setup UI for `cloud-acp setup` and the T3 Code Sign in action. */
+export async function runVisualSetupServer(options: SetupServerOptions = {}): Promise<void> {
+  const setup = await startSetupServer(options);
+  process.stdout.write("\nCloud ACP 可视化登录与配置面板已启动。完成后点击页面右上角“完成登录”即可返回 T3 Code。\n");
 
-  if (options.openBrowser !== false) {
-    openInBrowser(setupUrl);
+  if (options.openBrowser === false) {
+    process.stdout.write(`请在本机浏览器打开此一次启动有效的链接：\n  ${setup.url}\n`);
+  } else {
+    openInBrowser(setup.url);
   }
 
-  const onSig = () => resolveDone();
-  process.once("SIGINT", onSig);
-  process.once("SIGTERM", onSig);
-
-  await donePromise;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  process.once("SIGINT", setup.finish);
+  process.once("SIGTERM", setup.finish);
+  try {
+    await setup.done;
+  } finally {
+    process.removeListener("SIGINT", setup.finish);
+    process.removeListener("SIGTERM", setup.finish);
+    await setup.close();
+  }
 }
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -345,6 +378,22 @@ ${focusVendor}</pre>
 <div class="toast" id="toast"></div>
 
 <script>
+const setupToken = new URLSearchParams(location.hash.slice(1)).get('token');
+async function setupFetch(url, options = {}) {
+  if (!setupToken) {
+    showToast('请从 Cloud ACP 启动时提供的链接打开设置页。');
+    return null;
+  }
+  const res = await fetch(url, {
+    ...options,
+    headers: { ...options.headers, 'x-cloud-acp-setup-token': setupToken },
+  });
+  if (!res.ok) {
+    showToast('设置请求失败（HTTP ' + res.status + '）。');
+    return null;
+  }
+  return res;
+}
 function showToast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -352,7 +401,8 @@ function showToast(msg) {
   setTimeout(() => { el.style.display = 'none'; }, 3000);
 }
 async function refresh() {
-  const res = await fetch('/api/status');
+  const res = await setupFetch('/api/status');
+  if (!res) return;
   const data = await res.json();
   for (const s of data.statuses) {
     const b = document.getElementById('badge-' + s.id);
@@ -372,7 +422,8 @@ async function saveKeys(keys) {
     const el = document.getElementById(k);
     if (el) payload[k] = el.value.trim();
   }
-  await fetch('/api/save', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(payload) });
+  const res = await setupFetch('/api/save', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(payload) });
+  if (!res) return;
   showToast('已保存到 ~/.cloud-acp/credentials.json');
   await refresh();
 }
@@ -381,18 +432,20 @@ async function runCliLogin(vendor) {
   const text = document.getElementById('logText');
   box.style.display = 'block';
   text.textContent = '正在拉起 ' + vendor + ' 浏览器登录，请在弹出的浏览器窗口中完成授权...';
-  const res = await fetch('/api/cli-login', {
+  const res = await setupFetch('/api/cli-login', {
     method: 'POST',
     headers: {'content-type':'application/json'},
     body: JSON.stringify({ vendor })
   });
+  if (!res) return;
   const data = await res.json();
   text.textContent = data.output || data.error || (data.ok ? '登录成功！' : '登录未完成');
   showToast(data.ok ? vendor + ' 登录成功！' : '请查看下方输出提示');
   await refresh();
 }
 async function finishSetup() {
-  await fetch('/api/done', { method: 'POST' });
+  const res = await setupFetch('/api/done', { method: 'POST' });
+  if (!res) return;
   document.body.innerHTML = '<div style="max-width:520px;margin:100px auto;text-align:center;"><h2>登录配置已完成</h2><p style="color:#93a4c8;">你可以关闭此标签页并回到 T3 Code 开始使用了。</p></div>';
 }
 refresh();

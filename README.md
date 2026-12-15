@@ -1,4 +1,21 @@
-# `cloud-acp` — 多云统一智能体提供方（T3 Code / DSH / Orca / OpenHands / Zed 通用）
+# `cloud-acp`（已迁移到 [weugit/reason-network](https://github.com/weugit/reason-network)） — 多云统一智能体提供方（T3 Code / DSH / Orca / OpenHands / Zed 通用）
+
+> [!WARNING]
+> **本仓库已归档并迁移到 [`weugit/reason-network`](https://github.com/weugit/reason-network)**。核心云端/异步能力已在 `reason-network` 中重构并持续维护，本仓库仅作归档备查。
+>
+> ### 迁移与深度评估结论（归档留底）
+>
+> - **已迁移能力**：
+>   - **`cursor-cloud`**：已迁至 `reason-network/examples/cursor-cloud-bridge.mjs`（含 Windows DPAPI 零明文加密、首次按需弹窗引导、`/models`、多轮 `agentId` 与产物链接）。
+>   - **`gemini-web`**：已迁至 `reason-network acp --wakeup-cmd` + `wakeup-xx.mjs`。
+>   - **`grok-bot`**：已迁至 Reason Network 在线节点。
+> - **剩余模块深度评估结论（归档留底）**：
+>   - **Worktree 水合**：原 `src/core/worktree.ts` 逻辑较稳，但放进多节点异步桥接不宜做成自动水合（会污染工作区/冲突），未来高频需要时可在 `cursor-cloud-bridge.mjs` 按需新增 `/hydrate` 指令。
+>   - **`codex-cloud`**：原实现调用的 `codex cloud` 子命令在新版 `codex-cli 0.177.4` 中已移除（改为 `codex exec --cloud --env`），且无多轮 follow-up、选模型为空壳；未来有云端长任务需求时按新版 CLI 现写更干净。
+>   - **`antigravity-cloud`**：原代码偏半成品（NDJSON 字段靠猜、`resume` 抛错、仅单测 mock），且与本地 Antigravity / Reason Network 节点重叠，不建议迁移。
+>   - **`kiro-cloud` / `openhands-cloud` / `smart-router` / Go+Wails 安装器**：暂不迁移，保留在 GitHub 归档备查。
+
+---
 
 把 **Cursor Cloud、Codex Cloud、Kiro Cloud、Antigravity Remote、Gemini 网页版（邮件触发 + T3 MCP 闭环）、OpenHands 免费云沙箱、Grok Bot** 以及**智能路由（Smart Router）**封装为一套标准 **ACP（Agent Client Protocol）** 提供方。
 

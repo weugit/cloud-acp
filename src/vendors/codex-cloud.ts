@@ -1,7 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { runCommand } from "../core/subprocess.js";
-import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
+import {
+  RemoteSubmissionRejected,
+  type ModelChoice,
+  type TurnContext,
+  type TurnResult,
+  type VendorAdapter,
+} from "../core/types.js";
 import { shouldHydrateWorktree } from "../core/worktree.js";
 import { runVendorCli } from "../setup/cli-login.js";
 
@@ -79,37 +85,60 @@ export class CodexCloudAdapter implements VendorAdapter {
     }
     args.push("-");
 
-    await ctx.beforeRemoteSubmit?.();
-    const execRes = await this.run(this.bin, args, {
-      cwd: ctx.session.cwd,
-      signal: ctx.signal,
-      stdin: ctx.promptText,
-      timeoutMs,
-      onStdoutLine: (line) => {
-        if (line.trim()) {
-          void ctx.emit.thought(`[codex-cloud] ${line}\n`);
-        }
-      },
-      onStderrLine: (line) => {
-        if (line.trim()) {
-          void ctx.emit.thought(`[codex-cloud] ${line}\n`);
-        }
-      },
-    });
+    let observedTaskId: string | undefined;
+    let persistError: unknown;
+    let persist = Promise.resolve();
+    const observeLine = (line: string) => {
+      if (observedTaskId || !line.trim() || /^\s*error:/i.test(line)) return;
+      const found = extractCodexTaskId(line);
+      if (found) {
+        observedTaskId = found;
+        persist = persist
+          .then(() => ctx.updateSession({ remoteTaskId: found }))
+          .then(
+            () => undefined,
+            (err) => {
+              persistError ??= err;
+            }
+          );
+      }
+    };
 
-    const combined = `${execRes.stdout}\n${execRes.stderr}`;
-    const taskIdMatch =
-      combined.match(/\/codex\/tasks\/([a-zA-Z0-9_-]+)/) ??
-      combined.match(/^Task ID:\s*([a-zA-Z0-9_-]+)/im) ??
-      combined.match(/^\s*(task_[a-zA-Z0-9_-]+)\s*$/m);
-    const taskId = taskIdMatch?.[1];
-    if (taskId) await ctx.updateSession({ remoteTaskId: taskId });
+    let execRes;
+    try {
+      execRes = await this.run(this.bin, args, {
+        cwd: ctx.session.cwd,
+        signal: ctx.signal,
+        stdin: ctx.promptText,
+        timeoutMs,
+        onStdoutLine: (line) => {
+          observeLine(line);
+          if (line.trim()) {
+            void ctx.emit.thought(`[codex-cloud] ${line}\n`);
+          }
+        },
+        onStderrLine: (line) => {
+          observeLine(line);
+          if (line.trim()) {
+            void ctx.emit.thought(`[codex-cloud] ${line}\n`);
+          }
+        },
+      });
+      for (const line of `${execRes.stdout}\n${execRes.stderr}`.split(/\r?\n/)) {
+        observeLine(line);
+      }
+    } finally {
+      await persist;
+    }
+    if (persistError) throw persistError;
+
+    const taskId = observedTaskId;
     if (execRes.aborted) return taskId;
     if (execRes.timedOut) throw new Error(`Codex Cloud submission timed out after ${timeoutMs} ms.`);
     if (execRes.code !== 0) {
-      throw new Error(
-        `\`${this.bin} cloud exec\` exited with code ${execRes.code}:\n${execRes.stderr || execRes.stdout}`
-      );
+      const msg = `\`${this.bin} cloud exec\` exited with code ${execRes.code}:\n${execRes.stderr || execRes.stdout}`;
+      if (!taskId) throw new RemoteSubmissionRejected(msg);
+      throw new Error(msg);
     }
     if (!taskId) throw new Error("Codex Cloud did not return a task ID after submission.");
     return taskId;
@@ -199,6 +228,14 @@ export class CodexCloudAdapter implements VendorAdapter {
     if (!ctx.signal.aborted) throw new Error(`Codex Cloud task ${taskId} timed out after ${timeoutMs} ms.`);
   }
 }
+function extractCodexTaskId(text: string): string | undefined {
+  const match =
+    text.match(/\/codex\/tasks\/([a-zA-Z0-9_-]+)/) ??
+    text.match(/^Task ID:\s*([a-zA-Z0-9_-]+)/im) ??
+    text.match(/^\s*(task_[a-zA-Z0-9_-]+)\s*$/m);
+  return match?.[1];
+}
+
 function positiveDuration(value: string | undefined, fallback: number): number {
   const ms = Number(value);
   return Number.isFinite(ms) && ms >= 1 ? ms : fallback;

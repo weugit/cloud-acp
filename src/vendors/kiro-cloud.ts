@@ -1,4 +1,12 @@
-import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
+import { runCommand } from "../core/subprocess.js";
+import {
+  RemoteSubmissionRejected,
+  type ModelChoice,
+  type SessionRecord,
+  type TurnContext,
+  type TurnResult,
+  type VendorAdapter,
+} from "../core/types.js";
 import { hydrateBranchIntoWorktree, inspectGitRepo } from "../core/worktree.js";
 import { runVendorCli } from "../setup/cli-login.js";
 
@@ -22,6 +30,11 @@ export class KiroCloudAdapter implements VendorAdapter {
     supportsFollowUp: true,
   };
 
+  constructor(
+    private readonly run: typeof runCommand = (_bin, args, options) =>
+      runVendorCli("kiro-cloud", args, options)
+  ) {}
+
   private get bin(): string {
     return process.env.KIRO_CLI_BIN || "kiro-cli";
   }
@@ -40,7 +53,7 @@ export class KiroCloudAdapter implements VendorAdapter {
 
   async healthCheck(): Promise<{ ok: boolean; details: string }> {
     try {
-      const result = await runVendorCli("kiro-cloud", ["whoami", "--format", "json"], { timeoutMs: 8000 });
+      const result = await this.run(this.bin, ["whoami", "--format", "json"], { timeoutMs: 8000 });
       const ready = result.code === 0 && !result.timedOut && !/not logged in|not authenticated/i.test(result.stdout);
       return ready
         ? { ok: true, details: "Kiro CLI reports an active login session." }
@@ -75,34 +88,82 @@ export class KiroCloudAdapter implements VendorAdapter {
     if (ctx.session.model && ctx.session.model !== "auto") {
       args.push("--model", ctx.session.model);
     }
-    await ctx.beforeRemoteSubmit?.();
-    const res = await runVendorCli("kiro-cloud", args, {
-      cwd: ctx.session.cwd,
-      stdin: ctx.promptText,
-      signal: ctx.signal,
-      timeoutMs: Number(process.env.KIRO_CLOUD_TIMEOUT_MS || 1800000),
-      onStderrLine: (line) => {
-        if (line.trim()) void ctx.emit.thought(`[kiro-cloud] ${line}\n`);
-      },
-    });
 
-    const combined = `${res.stdout}\n${res.stderr}`;
-    const sessMatch = combined.match(/\b(sess_[a-zA-Z0-9_-]+)\b/);
-    const remoteTaskId = sessMatch?.[1] ?? ctx.session.remoteTaskId;
+    let observedSessionId: string | undefined;
+    let observedBranch: string | undefined;
+    let lastPersistedSessionId: string | undefined;
+    let lastPersistedBranch: string | undefined;
+    let persistError: unknown;
+    let persist = Promise.resolve();
 
-    const branchMatch = combined.match(/\b(kiro\/[a-zA-Z0-9._/-]+)\b/);
-    const remoteBranch = branchMatch?.[1] ?? ctx.session.remoteBranch;
+    const schedulePersist = (patch: Partial<SessionRecord>) => {
+      persist = persist
+        .then(() => ctx.updateSession(patch))
+        .then(
+          () => undefined,
+          (err) => {
+            persistError ??= err;
+          }
+        );
+    };
 
-    if (remoteTaskId || remoteBranch) {
-      await ctx.updateSession({ remoteTaskId, remoteBranch });
+    const observeLine = (line: string) => {
+      if (!line.trim()) return;
+      if (!/^\s*error:/i.test(line)) {
+        const sessMatch = line.match(/\b(sess_[a-zA-Z0-9_-]+)\b/);
+        if (sessMatch?.[1]) observedSessionId = sessMatch[1];
+      }
+      const branchMatch = line.match(/\b(kiro\/[a-zA-Z0-9._/-]+)\b/);
+      if (branchMatch?.[1]) observedBranch = branchMatch[1];
+
+      if (
+        observedSessionId &&
+        (observedSessionId !== lastPersistedSessionId || observedBranch !== lastPersistedBranch)
+      ) {
+        lastPersistedSessionId = observedSessionId;
+        lastPersistedBranch = observedBranch;
+        schedulePersist({
+          remoteTaskId: observedSessionId,
+          remoteBranch: observedBranch ?? ctx.session.remoteBranch,
+        });
+      }
+    };
+
+    let res;
+    try {
+      res = await this.run(this.bin, args, {
+        cwd: ctx.session.cwd,
+        stdin: ctx.promptText,
+        signal: ctx.signal,
+        timeoutMs: Number(process.env.KIRO_CLOUD_TIMEOUT_MS || 1800000),
+        onStdoutLine: (line) => {
+          observeLine(line);
+        },
+        onStderrLine: (line) => {
+          observeLine(line);
+          if (line.trim()) void ctx.emit.thought(`[kiro-cloud] ${line}\n`);
+        },
+      });
+      for (const line of `${res.stdout}\n${res.stderr}`.split(/\r?\n/)) {
+        observeLine(line);
+      }
+    } finally {
+      await persist;
+    }
+    if (persistError) throw persistError;
+
+    if (res.aborted) return { stopReason: "cancelled", remoteTaskId: observedSessionId };
+    if (res.timedOut) throw new Error(`Kiro Cloud session ${observedSessionId ?? ""} timed out.`);
+    if (res.code !== 0) {
+      const msg = `\`${this.bin}\` exited with code ${res.code}:\n${res.stderr || res.stdout}`;
+      if (!observedSessionId) throw new RemoteSubmissionRejected(msg);
+      throw new Error(msg);
     }
 
-    if (res.aborted) return { stopReason: "cancelled", remoteTaskId };
-    if (res.timedOut) throw new Error(`Kiro Cloud session ${remoteTaskId ?? ""} timed out.`);
-    if (res.code !== 0) {
-      throw new Error(
-        `\`${this.bin}\` exited with code ${res.code}:\n${res.stderr || res.stdout}`
-      );
+    const remoteTaskId = observedSessionId ?? ctx.session.remoteTaskId;
+    const remoteBranch = observedBranch ?? ctx.session.remoteBranch;
+    if (observedBranch && observedBranch !== lastPersistedBranch) {
+      await ctx.updateSession({ remoteTaskId, remoteBranch });
     }
 
     let hydrationNote = "";

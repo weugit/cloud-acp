@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/weugit/cloud-acp/installer/internal/pkg"
 	"github.com/weugit/cloud-acp/installer/internal/t3settings"
+	"github.com/weugit/cloud-acp/installer/internal/update"
 )
 
 // TestAppRegisterUnregister drives the real bound methods against a sandbox T3 home and install dir.
@@ -40,8 +45,18 @@ func TestAppRegisterUnregister(t *testing.T) {
 		t.Fatalf("register: %+v", w)
 	}
 	got, _ := t3settings.Get(mustRead(t, settings), t3settings.EntryID)
-	if !bytes.Contains(got, []byte(filepath.Join(inst, "dist", "src", "cli.js"))) || !bytes.Contains(got, []byte(`"smart-router"`)) {
+	var decoded t3settings.Entry
+	if err := json.Unmarshal(got, &decoded); err != nil {
+		t.Fatalf("unmarshal entry: %v (%s)", err, got)
+	}
+	wantScript := filepath.Join(inst, "dist", "src", "cli.js")
+	if decoded.Driver != "acpRegistry" || decoded.DisplayName != "cloud-acp" || !decoded.Enabled ||
+		decoded.Config.Source != "local" || len(decoded.Config.CommandArgs) != 3 ||
+		decoded.Config.CommandArgs[0] != wantScript || decoded.Config.CommandArgs[2] != "smart-router" {
 		t.Fatalf("entry: %s", got)
+	}
+	if len(decoded.Environment) != 0 {
+		t.Fatalf("portable node should not write empty environment: %s", got)
 	}
 	if w := a.Register(false); !w.OK || w.Action != "unchanged" {
 		t.Fatalf("re-register: %+v", w)
@@ -73,4 +88,27 @@ func mustRead(t *testing.T, p string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestChecksStopsEarlyWhenT3Missing(t *testing.T) {
+	t.Setenv("T3CODE_HOME", filepath.Join(t.TempDir(), "does-not-exist"))
+	a := NewApp()
+	rep := a.Checks()
+	if rep.Blocking != "t3" || rep.T3.OK || len(rep.Network.Probes) != 0 {
+		t.Fatalf("expected early stop at t3 without network probes: %+v", rep)
+	}
+}
+
+func TestCheckUpdateFriendlyNoRelease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	t.Setenv("CLOUD_ACP_INSTALL_DIR", t.TempDir())
+	a := NewApp()
+	a.upd = update.Client{API: srv.URL, HTTP: srv.Client()}
+	chk := a.CheckUpdate()
+	if !chk.NoRelease || chk.Available || !strings.Contains(chk.Message, "尚未发布") || chk.PageURL == "" {
+		t.Fatalf("unexpected no-release response: %+v", chk)
+	}
 }

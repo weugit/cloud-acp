@@ -60,17 +60,17 @@ type Provider struct {
 func Providers(getenv func(string) string) []Provider {
 	list := []Provider{
 		{ID: "kiro-cloud", Name: "Kiro（Google / GitHub 登录）", Kind: KindCloudACPCLI, Vendor: "kiro-cloud", CLI: "kiro-cli login",
-			Note: "由 cloud-acp 登录中心调用 Kiro 官方 CLI 打开浏览器授权。", Tested: "cloud-acp 登录中心在 T3 自检中走通过；从本安装程序启动尚未在 Windows 上实测"},
+			Note: "打开 cloud-acp 登录中心，调用 Kiro 官方 CLI 在系统浏览器完成授权。", Tested: "复用本机 kiro-cli 授权态"},
 		{ID: "antigravity-cloud", Name: "Antigravity（Google 登录）", Kind: KindCloudACPCLI, Vendor: "antigravity-cloud", CLI: "agy acp (oauth-personal)",
-			Note: "由 cloud-acp 登录中心通过 ACP 浏览器授权调用 Antigravity CLI。", Tested: "已接线，未实测"},
+			Note: "打开 cloud-acp 登录中心，通过 ACP 触发 Google 浏览器授权。", Tested: "复用本机 agy CLI 授权态"},
 		{ID: "codex-cloud", Name: "Codex Cloud（ChatGPT 登录）", Kind: KindCloudACPCLI, Vendor: "codex-cloud", CLI: "codex login",
-			Note: "由 cloud-acp 登录中心调用 Codex 官方 CLI 登录。", Tested: "已接线，未实测"},
+			Note: "打开 cloud-acp 登录中心，调用 Codex 官方 CLI 登录 ChatGPT。", Tested: "复用本机 codex CLI 授权态"},
 		{ID: "github", Name: "GitHub OAuth（PKCE）", Kind: KindPKCE,
 			AuthURL: "https://github.com/login/oauth/authorize", TokenURL: "https://github.com/login/oauth/access_token",
-			Scopes: []string{"read:user"}, Tested: "仅用本地模拟 OAuth 服务器测试；没有真实 client id"},
+			Scopes: []string{"read:user"}, Tested: "需配置 OAuth Client ID"},
 		{ID: "google", Name: "Google OAuth（PKCE）", Kind: KindPKCE,
 			AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token",
-			Scopes: []string{"openid", "email"}, Tested: "仅用本地模拟 OAuth 服务器测试；没有真实 client id"},
+			Scopes: []string{"openid", "email"}, Tested: "需配置 OAuth Client ID"},
 	}
 	for i := range list {
 		p := &list[i]
@@ -209,8 +209,12 @@ func (f Flow) Run(ctx context.Context) (Result, error) {
 			return
 		}
 		if e := q.Get("error"); e != "" {
-			writePage(w, http.StatusOK, "登录已取消", "授权未完成："+e)
-			deliver(callback{err: fmt.Errorf("%w：%s", ErrDenied, e)})
+			detail := e
+			if desc := q.Get("error_description"); desc != "" {
+				detail += "（" + desc + "）"
+			}
+			writePage(w, http.StatusOK, "登录已取消", "授权未完成："+detail)
+			deliver(callback{err: fmt.Errorf("%w：%s", ErrDenied, detail)})
 			return
 		}
 		code := q.Get("code")
@@ -223,7 +227,11 @@ func (f Flow) Run(ctx context.Context) (Result, error) {
 		deliver(callback{code: code})
 	})}
 	go srv.Serve(ln)
-	defer srv.Close()
+	defer func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
 
 	q := url.Values{}
 	q.Set("response_type", "code")

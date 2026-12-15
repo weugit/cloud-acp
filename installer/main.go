@@ -28,12 +28,13 @@ func main() {
 	err := wails.Run(&options.App{
 		Title:            "cloud-acp 安装助手",
 		Width:            860,
-		Height:           640,
-		MinWidth:         720,
-		MinHeight:        560,
+		Height:           700,
+		MinWidth:         740,
+		MinHeight:        600,
 		AssetServer:      &assetserver.Options{Assets: assets},
 		BackgroundColour: &options.RGBA{R: 247, G: 248, B: 250, A: 1},
 		OnStartup:        app.startup,
+		OnShutdown:       app.shutdown,
 		Bind:             []interface{}{app},
 		Windows:          &windows.Options{},
 	})

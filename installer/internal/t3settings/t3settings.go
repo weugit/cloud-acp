@@ -48,7 +48,7 @@ type Entry struct {
 	Driver      string   `json:"driver"`
 	DisplayName string   `json:"displayName"`
 	Enabled     bool     `json:"enabled"`
-	Environment []EnvVar `json:"environment"`
+	Environment []EnvVar `json:"environment,omitempty"`
 	Config      struct {
 		Source      string   `json:"source"`
 		CommandPath string   `json:"commandPath"`
@@ -56,16 +56,15 @@ type Entry struct {
 	} `json:"config"`
 }
 
-// NewEntry builds the cloud-acp entry. env may be nil.
+// NewEntry builds the cloud-acp entry. env may be nil/empty (omitted when not needed).
 func NewEntry(commandPath, scriptPath, vendor string, env []EnvVar) Entry {
 	var e Entry
 	e.Driver = "acpRegistry"
 	e.DisplayName = "cloud-acp"
 	e.Enabled = true
-	if env == nil {
-		env = []EnvVar{}
+	if len(env) > 0 {
+		e.Environment = append([]EnvVar(nil), env...)
 	}
-	e.Environment = env
 	e.Config.Source = "local"
 	e.Config.CommandPath = commandPath
 	if vendor == "" {
@@ -381,11 +380,16 @@ func (s Store) AtomicWrite(data []byte) error {
 		cleanup()
 		return fmt.Errorf("临时文件校验失败")
 	}
-	if err := os.Rename(tmp, s.Path); err != nil {
-		cleanup()
-		return err
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		renameErr = os.Rename(tmp, s.Path)
+		if renameErr == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 30 * time.Millisecond)
 	}
-	return nil
+	cleanup()
+	return renameErr
 }
 
 // Register upserts the cloud-acp entry with backup + atomic write.

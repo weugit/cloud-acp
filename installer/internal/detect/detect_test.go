@@ -108,6 +108,7 @@ func TestDetectNode(t *testing.T) {
 		{"t3 ships node", map[string]bool{t3 + `\resources\bin\node.exe`: false, inst + `\node.exe`: false, t3exe: false}, "", NodeT3Bundled, t3 + `\resources\bin\node.exe`},
 		{"portable preferred over electron", map[string]bool{inst + `\node.exe`: false, t3exe: false, uninst: false}, "", NodePortable, inst + `\node.exe`},
 		{"electron fallback skips uninstaller", map[string]bool{t3exe: false, uninst: false}, "", NodeT3Electron, t3exe},
+		{"electron prefers GA over Beta", map[string]bool{t3 + `\T3 Code.exe`: false, t3exe: false, uninst: false}, "", NodeT3Electron, t3 + `\T3 Code.exe`},
 		{"system node", map[string]bool{`C:\nodejs\node.exe`: false}, `C:\nodejs`, NodeSystem, `C:\nodejs\node.exe`},
 	}
 	for _, c := range cases {
@@ -162,5 +163,17 @@ func TestCheckNetwork(t *testing.T) {
 	r = CheckNetwork(context.Background(), &http.Client{Timeout: time.Second}, []NetTarget{{"refused", "http://127.0.0.1:1/"}})
 	if r.OK || r.Probes[0].Error == "" {
 		t.Fatalf("%+v", r)
+	}
+	getOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer getOnly.Close()
+	r = CheckNetwork(context.Background(), getOnly.Client(), []NetTarget{{"get-fallback", getOnly.URL}})
+	if !r.OK || r.Probes[0].Status != http.StatusOK {
+		t.Fatalf("expected HEAD->GET fallback on 405: %+v", r)
 	}
 }

@@ -73,13 +73,15 @@ func TestStoreRejectsBadNamesAndPlaintextEncrypter(t *testing.T) {
 
 func TestResolveHome(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
-	if got := ResolveHome(env(nil), "/home/u"); got != "/home/u/.cloud-acp" {
-		t.Fatal(got)
+	base := t.TempDir()
+	custom := filepath.Join(t.TempDir(), "custom-cloud-acp")
+	if got := ResolveHome(env(nil), base); got != filepath.Join(base, ".cloud-acp") {
+		t.Fatalf("got %q want %q", got, filepath.Join(base, ".cloud-acp"))
 	}
-	if got := ResolveHome(env(map[string]string{"CLOUD_ACP_HOME": "/opt/c"}), "/home/u"); got != "/opt/c" {
-		t.Fatal(got)
+	if got := ResolveHome(env(map[string]string{"CLOUD_ACP_HOME": custom}), base); got != custom {
+		t.Fatalf("got %q want %q", got, custom)
 	}
-	if got := ResolveHome(env(map[string]string{"CLOUD_ACP_HOME": "~/x"}), "/home/u"); got != "/home/u/x" {
-		t.Fatal(got)
+	if got := ResolveHome(env(map[string]string{"CLOUD_ACP_HOME": "~/x"}), base); got != filepath.Join(base, "x") {
+		t.Fatalf("got %q want %q", got, filepath.Join(base, "x"))
 	}
 }

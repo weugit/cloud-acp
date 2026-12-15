@@ -138,6 +138,7 @@ type Check struct {
 	Current   string `json:"current"`
 	Latest    string `json:"latest"`
 	Available bool   `json:"available"`
+	NoRelease bool   `json:"noRelease,omitempty"`
 	AssetURL  string `json:"assetUrl,omitempty"`
 	SumURL    string `json:"sumUrl,omitempty"`
 	PageURL   string `json:"pageUrl,omitempty"`

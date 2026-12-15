@@ -3,7 +3,7 @@ body { margin: 0; font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", system-ui, sa
 header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; background: #fff; border-bottom: 1px solid #e5e7eb; }
 .brand { font-size: 16px; }
 .muted { color: #6b7280; }
-.stepper { display: flex; gap: 8px; list-style: none; margin: 0; padding: 14px 24px; counter-reset: s; }
+.stepper { display: flex; gap: 8px; list-style: none; margin: 0; padding: 10px 24px; counter-reset: s; }
 .stepper li { flex: 1; padding: 6px 10px; border-radius: 6px; background: #eef0f3; color: #6b7280; counter-increment: s; }
 .stepper li::before { content: counter(s) ". "; }
 .stepper li.active { background: #2563eb; color: #fff; }
@@ -18,7 +18,7 @@ h2 { margin: 8px 0 12px; font-size: 18px; }
 .dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 6px; background: #d1d5db; flex: none; }
 .ok .dot { background: #16a34a; } .bad .dot { background: #dc2626; } .warn .dot { background: #d97706; } .pending .dot { background: #93c5fd; }
 .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
-.alert { border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; background: #eff6ff; border: 1px solid #bfdbfe; word-break: break-all; }
+.alert { border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; background: #eff6ff; border: 1px solid #bfdbfe; word-break: break-all; white-space: pre-line; }
 .alert.error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
 .alert.warn { background: #fffbeb; border-color: #fde68a; }
 .alert.success { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
@@ -28,7 +28,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 button.ghost { background: #fff; color: #1f2328; border-color: #d1d5db; }
 button.danger { background: #dc2626; border-color: #dc2626; color: #fff; }
 button.ghost.danger { background: #fff; color: #dc2626; border-color: #fca5a5; }
-.providers { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.providers { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-bottom: 10px; }
 .provider { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; }
 .provider p { margin: 4px 0 8px; font-size: 12px; color: #6b7280; }
 .provider.disabled { opacity: .6; }
@@ -36,4 +36,5 @@ pre { background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 6px; ov
 code { background: #eef0f3; padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-all; }
 label.check { display: flex; gap: 8px; align-items: center; font-weight: 600; }
 dialog { border: none; border-radius: 10px; padding: 18px 22px; max-width: 460px; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
-#toast { position: fixed; left: 24px; right: 24px; bottom: 16px; }
+#toast { position: fixed; left: 24px; right: 24px; bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; z-index: 20; box-shadow: 0 6px 24px rgba(0,0,0,.12); }
+.toast-close { background: transparent; border: none; color: inherit; font-size: 18px; line-height: 1; padding: 0 4px; cursor: pointer; }

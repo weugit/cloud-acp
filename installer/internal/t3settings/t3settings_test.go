@@ -56,12 +56,13 @@ func TestRegisterRealShapeKeepsEverythingElse(t *testing.T) {
 		t.Fatal("backup differs from original")
 	}
 	after := mustRead(t, s)
-	// original bytes before the insertion point must be byte-identical
+	// original bytes before the insertion point must be byte-identical (CRLF or LF)
 	idx := bytes.Index(after, []byte(`"acpRegistry_cloud_acp_local"`))
 	if idx < 0 {
 		t.Fatal("entry not written")
 	}
-	if !bytes.HasPrefix(orig, after[:idx-len(",\n    ")]) {
+	sep := "," + detectNewline(orig) + "    "
+	if !bytes.HasPrefix(orig, after[:idx-len(sep)]) {
 		t.Fatal("bytes before the inserted entry changed")
 	}
 	if !bytes.Contains(after, []byte(`"numbers": 12345678901234567890`)) || !bytes.Contains(after, []byte(`\ud83d\ude00`)) {
@@ -273,5 +274,26 @@ func TestDuplicateOwnKeysAllRemoved(t *testing.T) {
 	pi := doc["providerInstances"].(map[string]any)
 	if len(pi) != 2 {
 		t.Fatalf("unexpected members: %v", pi)
+	}
+}
+
+func TestEnvironmentOmittedWhenEmptyIncludedWhenSet(t *testing.T) {
+	s := fixture(t, "real-shape.json")
+	if _, err := s.Register(entry(), false); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := Get(mustRead(t, s), EntryID)
+	if bytes.Contains(got, []byte(`"environment"`)) {
+		t.Fatalf("expected environment omitted when empty, got: %s", got)
+	}
+	withEnv := NewEntry(`C:\t3code\T3 Code (Beta).exe`, `C:\cloud-acp\dist\src\cli.js`, "smart-router", []EnvVar{
+		{Name: "ELECTRON_RUN_AS_NODE", Value: "1", Sensitive: false},
+	})
+	if _, err := s.Register(withEnv, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = Get(mustRead(t, s), EntryID)
+	if !bytes.Contains(got, []byte(`"ELECTRON_RUN_AS_NODE"`)) {
+		t.Fatalf("expected ELECTRON_RUN_AS_NODE in entry, got: %s", got)
 	}
 }

@@ -2,6 +2,7 @@
 // Usage: npm run build:installer [-- --no-upx]
 // Needs Go and the Wails CLI v2 on PATH (or in $(go env GOPATH)/bin). CGO stays off.
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,11 +21,20 @@ function run(program, args, cwd, env = {}) {
 
 function which(name) {
   const r = spawnSync(process.platform === "win32" ? "where" : "which", [name], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() : "";
+  if (r.status !== 0) return "";
+  const lines = r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (process.platform === "win32") {
+    // Prefer native .exe over .cmd/.bat shims (Node 24 rejects .cmd with shell:false).
+    const exe = lines.find((p) => /\.exe$/i.test(p));
+    if (exe) return exe;
+  }
+  return lines[0] || "";
 }
 
 const gopath = spawnSync("go", ["env", "GOPATH"], { encoding: "utf8" }).stdout.trim();
-const wails = which("wails") || path.join(gopath, "bin", process.platform === "win32" ? "wails.exe" : "wails");
+const gopathWails = path.join(gopath, "bin", process.platform === "win32" ? "wails.exe" : "wails");
+const wails = (existsSync(gopathWails) ? gopathWails : "") || which("wails");
+if (!wails) throw new Error("wails CLI not found on PATH or in $(go env GOPATH)/bin");
 const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
 
 run("go", ["test", "./..."], installer, { CGO_ENABLED: "0" });

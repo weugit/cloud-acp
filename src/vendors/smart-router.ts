@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { SessionLedger } from "../core/ledger.js";
+import { pruneStaleRoutedPending, SessionLedger } from "../core/ledger.js";
 import { RemoteSubmissionRejected } from "../core/types.js";
 import type {
   ModelChoice,
@@ -11,7 +11,11 @@ import type {
 } from "../core/types.js";
 
 type RemoteFields = Pick<SessionRecord, "remoteTaskId" | "remoteBranch" | "remoteUrl">;
-type RoutedTask = RemoteFields & { vendor: VendorId; metadata: SessionRecord["metadata"] };
+type RoutedTask = RemoteFields & {
+  vendor: VendorId;
+  metadata: SessionRecord["metadata"];
+  updatedAt?: string;
+};
 
 function remoteFields(task?: RemoteFields): RemoteFields {
   return {
@@ -82,6 +86,13 @@ export class SmartRouterAdapter implements VendorAdapter {
   async runTurn(ctx: TurnContext): Promise<TurnResult> {
     const promptKey = createHash("sha256").update(ctx.promptText).digest("hex");
     const pending = { ...(ctx.session.metadata.routedPending as Record<string, RoutedTask> | undefined) };
+    const healedSession: SessionRecord = {
+      ...ctx.session,
+      metadata: { ...ctx.session.metadata, routedPending: pending },
+    };
+    if (pruneStaleRoutedPending(healedSession)) {
+      await ctx.updateSession({ metadata: { routedPending: { ...pending } } });
+    }
     const retry = pending[promptKey];
     const previous = ctx.session.metadata.routedRemote as RoutedTask | undefined;
     if (retry && !retry.remoteTaskId) {
@@ -126,7 +137,7 @@ export class SmartRouterAdapter implements VendorAdapter {
           metadata: routedSession.metadata,
         };
         if (finished) delete pending[promptKey];
-        else if (submitting) pending[promptKey] = task;
+        else if (submitting) pending[promptKey] = { ...task, updatedAt: new Date().toISOString() };
         const bind = finished || accepted;
         await ctx.updateSession({
           ...(bind ? remoteFields(task) : {}),
@@ -167,7 +178,7 @@ export class SmartRouterAdapter implements VendorAdapter {
         return { ...result, ...remoteFields(routedSession) };
       } catch (err) {
         if (accepted || (submitting && !(err instanceof RemoteSubmissionRejected))) throw err;
-        if (submitting) {
+        if (submitting || Object.hasOwn(pending, promptKey)) {
           delete pending[promptKey];
           submitting = false;
           await checkpoint(false);

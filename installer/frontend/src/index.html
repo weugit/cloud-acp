@@ -51,6 +51,7 @@
       <div id="msg-3" class="alert hidden"></div>
       <div class="actions">
         <button id="btn-back-3" class="ghost">上一步</button>
+        <button id="btn-check-login" class="ghost">检测登录状态</button>
         <button id="btn-next-3">下一步</button>
       </div>
     </section>
@@ -74,6 +75,7 @@
         <p id="update-status" class="muted">从 GitHub Releases（weugit/cloud-acp）检查新版本。</p>
         <button id="btn-check-update" class="ghost">检查更新</button>
         <button id="btn-apply-update" class="ghost hidden">下载并安装</button>
+        <button id="btn-open-releases" class="ghost hidden">打开 Releases 页面</button>
       </div>
       <div class="actions">
         <button id="btn-back-4" class="ghost">上一步</button>
@@ -91,7 +93,7 @@
       <button id="btn-confirm-uninstall" class="danger">卸载</button>
     </div>
   </dialog>
-  <div id="toast" class="alert hidden" data-testid="toast"></div>
+  <div id="toast" class="alert hidden" data-testid="toast"><span id="toast-text"></span><button id="btn-close-toast" class="toast-close" aria-label="关闭">×</button></div>
   <script src="main.js"></script>
 </body>
 </html>

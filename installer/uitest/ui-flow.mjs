@@ -14,7 +14,22 @@ await mkdir(shots, { recursive: true });
 const indexUrl = pathToFileURL(path.join(here, "..", "frontend", "src", "index.html")).href;
 const mock = await readFile(path.join(here, "mock-backend.js"), "utf8");
 
-const browser = await chromium.launch();
+async function launchBrowser() {
+  if (process.env.PLAYWRIGHT_EXECUTABLE) {
+    return chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE });
+  }
+  try {
+    return await chromium.launch();
+  } catch (err) {
+    for (const channel of ["msedge", "chrome"]) {
+      try {
+        return await chromium.launch({ channel });
+      } catch {}
+    }
+    throw err;
+  }
+}
+const browser = await launchBrowser();
 const results = [];
 const saved = [];
 async function check(name, fn) {
@@ -75,6 +90,9 @@ const calls = (p, name) => p.evaluate((n) => window.__calls.filter((c) => c.name
   await p.click("button[data-provider=kiro-cloud]");
   await p.waitForSelector("#msg-3.success");
   await check("login: Login(kiro-cloud) called", async () => assert.deepEqual((await calls(p, "Login")).map((c) => c.args[0]), ["kiro-cloud"]));
+  await p.click("#btn-check-login");
+  await p.waitForFunction(() => document.querySelector("#msg-3").textContent.includes("kiro-cloud"));
+  await check("login: CheckCLIStatus displays ready backend", async () => assert.match(await p.textContent("#msg-3"), /已就绪后端：kiro-cloud/));
   await shot(p, "05-login.png");
   await p.click("#btn-next-3");
   await p.waitForFunction(() => document.querySelector("#plan-entry").textContent.includes("acpRegistry"));
@@ -117,9 +135,12 @@ const calls = (p, name) => p.evaluate((n) => window.__calls.filter((c) => c.name
     const keys = await p.evaluate(() => Object.keys(window.__providers).sort());
     assert.deepEqual(keys, ["acpRegistry_cloud_acp", "acpRegistry_cloud_acp_zero_dep"]);
     assert.deepEqual((await calls(p, "Unregister")).map((c) => c.args[0]), [true]);
-    assert.match(await p.textContent("#toast"), /已从 T3 删除/);
+    assert.match(await p.textContent("#toast-text"), /已从 T3 删除/);
+    assert.equal(await p.isChecked("#chk-register"), false);
   });
   await shot(p, "12-uninstalled.png");
+  await p.click("#btn-close-toast");
+  await check("uninstall: toast dismisses cleanly", async () => assert.equal(await p.isHidden("#toast"), true));
   await check("happy: no JS errors", async () => assert.deepEqual(p.errors, []));
   await p.close();
 }
@@ -140,6 +161,12 @@ const calls = (p, name) => p.evaluate((n) => window.__calls.filter((c) => c.name
   await check("fresh: inserted without conflict prompt", async () => {
     assert.equal(await p.isHidden("#conflict"), true);
     assert.match(await p.textContent("#msg-4"), /inserted/);
+  });
+  await p.click("#btn-check-update");
+  await p.waitForSelector("#btn-open-releases:not(.hidden)");
+  await check("fresh: friendly no-release message shown", async () => {
+    assert.match(await p.textContent("#update-status"), /尚未发布正式版本/);
+    assert.equal(await p.isHidden("#btn-apply-update"), true);
   });
   await shot(p, "13-fresh-registered.png");
   await p.close();

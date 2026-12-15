@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -175,9 +177,12 @@ func DetectNode(env Env, in NodeInputs) NodeResult {
 	}
 	if in.T3InstallDir != "" {
 		matches, _ := env.Glob(env.Join(in.T3InstallDir, exe("T3*")))
+		sort.Slice(matches, func(i, j int) bool {
+			return t3ExePriority(matches[i]) < t3ExePriority(matches[j])
+		})
 		for _, m := range matches {
 			base := strings.ToLower(filepath.Base(strings.ReplaceAll(m, "\\", "/")))
-			if strings.HasPrefix(base, "uninstall") || !isFile(env, m) {
+			if strings.HasPrefix(base, "uninstall") || strings.HasPrefix(base, "update") || strings.HasPrefix(base, "squirrel") || !isFile(env, m) {
 				continue
 			}
 			r.Candidates = append(r.Candidates, m)
@@ -236,34 +241,26 @@ type NetResult struct {
 	Message string     `json:"message"`
 }
 
-// CheckNetwork issues a HEAD (falls back to GET) to each target. Any HTTP response counts as reachable.
+// CheckNetwork issues a HEAD (falling back to GET on 405/501) concurrently to each target.
+// Any HTTP response below 500 counts as reachable.
 func CheckNetwork(ctx context.Context, client *http.Client, targets []NetTarget) NetResult {
 	if client == nil {
 		client = &http.Client{Timeout: 8 * time.Second}
 	}
-	res := NetResult{OK: true}
-	for _, t := range targets {
-		start := time.Now()
-		p := NetProbe{NetTarget: t}
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, t.URL, nil)
-		if err == nil {
-			req.Header.Set("User-Agent", "cloud-acp-setup")
-			var resp *http.Response
-			resp, err = client.Do(req)
-			if err == nil {
-				p.Status = resp.StatusCode
-				resp.Body.Close()
-				p.OK = resp.StatusCode < 500
-			}
-		}
-		if err != nil {
-			p.Error = err.Error()
-		}
-		p.Millis = time.Since(start).Milliseconds()
+	res := NetResult{OK: true, Probes: make([]NetProbe, len(targets))}
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(idx int, target NetTarget) {
+			defer wg.Done()
+			res.Probes[idx] = probeTarget(ctx, client, target)
+		}(i, t)
+	}
+	wg.Wait()
+	for _, p := range res.Probes {
 		if !p.OK {
 			res.OK = false
 		}
-		res.Probes = append(res.Probes, p)
 	}
 	if res.OK {
 		res.Message = "可以访问 GitHub。"
@@ -271,4 +268,43 @@ func CheckNetwork(ctx context.Context, client *http.Client, targets []NetTarget)
 		res.Message = "无法访问 GitHub（api.github.com / github.com）。请检查网络或代理设置后重试；离线时可把 cloud-acp-windows-x86_64.zip 放在本程序旁边。"
 	}
 	return res
+}
+
+func probeTarget(ctx context.Context, client *http.Client, t NetTarget) NetProbe {
+	start := time.Now()
+	p := NetProbe{NetTarget: t}
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		req, err := http.NewRequestWithContext(ctx, method, t.URL, nil)
+		if err != nil {
+			p.Error = err.Error()
+			break
+		}
+		req.Header.Set("User-Agent", "cloud-acp-setup")
+		resp, err := client.Do(req)
+		if err != nil {
+			p.Error = err.Error()
+			break
+		}
+		p.Status = resp.StatusCode
+		resp.Body.Close()
+		if method == http.MethodHead && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+			continue
+		}
+		p.OK = resp.StatusCode < 500
+		break
+	}
+	p.Millis = time.Since(start).Milliseconds()
+	return p
+}
+
+func t3ExePriority(p string) string {
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(p, "\\", "/")))
+	switch base {
+	case "t3 code.exe":
+		return "0-" + base
+	case "t3 code (beta).exe":
+		return "1-" + base
+	default:
+		return "2-" + base
+	}
 }

@@ -12,7 +12,7 @@
   "info": {
     "companyName": "cloud-acp",
     "productName": "cloud-acp 安装助手",
-    "productVersion": "0.1.0",
+    "productVersion": "0.1.1",
     "copyright": "MIT",
     "comments": "Portable install helper that registers cloud-acp with T3 Code"
   }

@@ -133,7 +133,9 @@ func Install(zipPath, dir string, windows bool) (Info, error) {
 				return Info{}, fmt.Errorf("目标目录已存在且不是本程序创建的，已停止：%s", dir)
 			}
 		}
-		old = dir + ".old-" + time.Now().Format("20060102-150405")
+		var ob [4]byte
+		_, _ = rand.Read(ob[:])
+		old = dir + ".old-" + time.Now().Format("20060102-150405") + "-" + hex.EncodeToString(ob[:])
 		if err := os.Rename(dir, old); err != nil {
 			os.RemoveAll(staging)
 			return Info{}, fmt.Errorf("无法替换旧版本（可能有 cloud-acp 进程正在运行，请先在 T3 里停止相关会话）：%w", err)

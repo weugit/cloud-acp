@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,18 +31,55 @@ var Version = "0.1.0-dev"
 
 // App is bound to the frontend. Every method returns a plain JSON-able struct.
 type App struct {
-	ctx     context.Context
-	env     detect.Env
-	windows bool
-	mu      sync.Mutex
-	upd     update.Client
+	ctx       context.Context
+	env       detect.Env
+	windows   bool
+	mu        sync.Mutex
+	upd       update.Client
+	loginMu   sync.Mutex
+	loginCmd  *exec.Cmd
+	loginDone chan struct{}
 }
 
 func NewApp() *App {
 	return &App{env: detect.OSEnv{}, windows: runtime.GOOS == "windows"}
 }
 
-func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+func (a *App) startup(ctx context.Context)  { a.ctx = ctx }
+func (a *App) shutdown(ctx context.Context) { a.stopLoginServer() }
+
+// stopLoginServer terminates any background `cloud-acp setup` process spawned by this
+// installer and waits briefly for it to exit so Windows releases locks on node.exe.
+func (a *App) stopLoginServer() {
+	a.loginMu.Lock()
+	cmd := a.loginCmd
+	done := a.loginDone
+	a.loginCmd = nil
+	a.loginDone = nil
+	a.loginMu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Kill()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (a *App) findLocalZip() string {
+	if p := strings.TrimSpace(a.env.Getenv("CLOUD_ACP_LOCAL_ZIP")); p != "" {
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		return pkg.LocalZip(filepath.Dir(exe))
+	}
+	return ""
+}
 
 func (a *App) context() context.Context {
 	if a.ctx != nil {
@@ -71,22 +112,24 @@ type CheckReport struct {
 	Blocking string `json:"blocking"`
 }
 
-// Checks runs all startup checks.
+// Checks runs startup checks in order: T3 -> Node -> Network.
+// When T3 is missing, it stops immediately at step 1 without waiting on network probes.
 func (a *App) Checks() CheckReport {
 	r := CheckReport{InstallDir: a.installDir(), Version: Version}
 	r.T3 = detect.DetectT3(a.env)
+	if !r.T3.OK {
+		r.Blocking = "t3"
+		r.Node.Message = "等待 T3 Code 检测通过后再检测 Node。"
+		r.Network.Message = "等待 T3 Code 检测通过后再检测网络。"
+		return r
+	}
 	r.Package = pkg.Inspect(r.InstallDir, a.windows)
 	r.Node = detect.DetectNode(a.env, detect.NodeInputs{T3InstallDir: a.t3InstallDir(), InstallDir: r.InstallDir, Windows: a.windows})
-	if exe, err := os.Executable(); err == nil {
-		r.LocalZip = pkg.LocalZip(filepath.Dir(exe))
-	}
+	r.LocalZip = a.findLocalZip()
 	ctx, cancel := context.WithTimeout(a.context(), 15*time.Second)
 	defer cancel()
 	r.Network = detect.CheckNetwork(ctx, nil, detect.DefaultNetTargets)
-	switch {
-	case !r.T3.OK:
-		r.Blocking = "t3"
-	case !r.Network.OK && r.LocalZip == "" && !r.Package.Installed:
+	if !r.Network.OK && r.LocalZip == "" && !r.Package.Installed {
 		r.Blocking = "network"
 	}
 	return r
@@ -105,12 +148,16 @@ type InstallResult struct {
 func (a *App) InstallPackage() InstallResult {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	src := ""
-	if exe, err := os.Executable(); err == nil {
-		src = pkg.LocalZip(filepath.Dir(exe))
-	}
+	a.stopLoginServer()
+	src := a.findLocalZip()
 	label := "本地压缩包"
-	if src == "" {
+	if src != "" {
+		if sumBytes, err := os.ReadFile(src + ".sha256"); err == nil {
+			if err := pkg.VerifySum(src, string(sumBytes)); err != nil {
+				return InstallResult{Source: label, Message: "本地压缩包校验失败：" + err.Error()}
+			}
+		}
+	} else {
 		label = "GitHub Releases"
 		p, err := a.downloadLatest()
 		if err != nil {
@@ -216,17 +263,143 @@ func (a *App) cliLogin(p oauth.Provider) LoginResult {
 	if !node.OK {
 		return LoginResult{Kind: p.Kind, Message: node.Message}
 	}
+	a.stopLoginServer()
+
 	cmd := exec.Command(node.CommandPath, info.ScriptPath, "setup", "--vendor", p.Vendor)
 	cmd.Env = os.Environ()
 	for k, v := range node.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	hideWindow(cmd)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return LoginResult{Kind: p.Kind, Message: "无法创建登录中心输出管道：" + err.Error()}
+	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+
 	if err := cmd.Start(); err != nil {
 		return LoginResult{Kind: p.Kind, Message: "无法启动 cloud-acp 登录中心：" + err.Error()}
 	}
-	go cmd.Wait()
-	return LoginResult{OK: true, Kind: p.Kind, Message: "已在浏览器打开 cloud-acp 登录中心（" + p.CLI + "）。完成授权后回到这里继续。"}
+
+	ready := make(chan struct{})
+	go func() {
+		defer io.Copy(io.Discard, stdout)
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			if strings.Contains(sc.Text(), "登录中心已启动") {
+				close(ready)
+				return
+			}
+		}
+	}()
+
+	done := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-ready:
+		a.loginMu.Lock()
+		a.loginCmd = cmd
+		a.loginDone = done
+		a.loginMu.Unlock()
+		return LoginResult{OK: true, Kind: p.Kind, Message: "已在浏览器打开 cloud-acp 登录中心（" + p.CLI + "）。完成授权后可点击“检测登录状态”或直接继续。"}
+	case <-done:
+		detail := strings.TrimSpace(stderrBuf.String())
+		if detail == "" && waitErr != nil {
+			detail = waitErr.Error()
+		}
+		if len(detail) > 200 {
+			detail = detail[:200] + "…"
+		}
+		if detail != "" {
+			return LoginResult{Kind: p.Kind, Message: "cloud-acp 登录中心未能启动：" + detail}
+		}
+		return LoginResult{Kind: p.Kind, Message: "cloud-acp 登录中心已提前退出，请重试。"}
+	case <-time.After(4 * time.Second):
+		a.loginMu.Lock()
+		a.loginCmd = cmd
+		a.loginDone = done
+		a.loginMu.Unlock()
+		return LoginResult{OK: true, Kind: p.Kind, Message: "已启动 cloud-acp 登录中心（" + p.CLI + "）。请在浏览器完成授权后继续。"}
+	}
+}
+
+// VendorStatus reports one backend's readiness from `cloud-acp doctor`.
+type VendorStatus struct {
+	ID      string `json:"id"`
+	Ready   bool   `json:"ready"`
+	Details string `json:"details"`
+}
+
+// CLIStatusResult is returned by CheckCLIStatus.
+type CLIStatusResult struct {
+	OK      bool           `json:"ok"`
+	Vendors []VendorStatus `json:"vendors,omitempty"`
+	Message string         `json:"message"`
+}
+
+// CheckCLIStatus runs `cloud-acp doctor` against the installed package to report backend login readiness.
+func (a *App) CheckCLIStatus() CLIStatusResult {
+	info := pkg.Inspect(a.installDir(), a.windows)
+	if !info.Installed {
+		return CLIStatusResult{Message: "请先完成“安装文件”步骤。"}
+	}
+	node := detect.DetectNode(a.env, detect.NodeInputs{T3InstallDir: a.t3InstallDir(), InstallDir: a.installDir(), Windows: a.windows})
+	if !node.OK {
+		return CLIStatusResult{Message: node.Message}
+	}
+	ctx, cancel := context.WithTimeout(a.context(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node.CommandPath, info.ScriptPath, "doctor")
+	cmd.Env = os.Environ()
+	for k, v := range node.Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	hideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return CLIStatusResult{Message: "检测登录状态失败：" + err.Error()}
+	}
+	allow := map[string]bool{"kiro-cloud": true, "antigravity-cloud": true, "codex-cloud": true}
+	var list []VendorStatus
+	var readyNames []string
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		var isReady bool
+		var rest string
+		switch {
+		case strings.HasPrefix(line, "[OK]"):
+			isReady = true
+			rest = strings.TrimSpace(strings.TrimPrefix(line, "[OK]"))
+		case strings.HasPrefix(line, "[MISS]"):
+			isReady = false
+			rest = strings.TrimSpace(strings.TrimPrefix(line, "[MISS]"))
+		default:
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) == 0 || !allow[fields[0]] {
+			continue
+		}
+		id := fields[0]
+		details := strings.TrimSpace(strings.TrimPrefix(rest, id))
+		list = append(list, VendorStatus{ID: id, Ready: isReady, Details: details})
+		if isReady {
+			readyNames = append(readyNames, id)
+		}
+	}
+	msg := "暂未检测到已就绪的 CLI 登录后端，可点击上方按钮完成授权。"
+	if len(readyNames) > 0 {
+		msg = "已就绪后端：" + strings.Join(readyNames, "、")
+	}
+	return CLIStatusResult{OK: true, Vendors: list, Message: msg}
 }
 
 // Plan previews the T3 entry.
@@ -366,6 +539,7 @@ func (a *App) Unregister(removeFiles bool) WriteResult {
 	}
 	msg := map[string]string{"removed": "已从 T3 删除 " + t3settings.EntryID + "。", "absent": "T3 中没有本程序的条目。", "no-t3": "未找到 T3，跳过注册删除。"}[w.Action]
 	if removeFiles {
+		a.stopLoginServer()
 		dir := a.installDir()
 		if pkg.Inspect(dir, a.windows).Ours {
 			if err := pkg.Remove(dir); err != nil {
@@ -388,6 +562,14 @@ func (a *App) CheckUpdate() update.Check {
 	defer cancel()
 	rel, err := a.upd.Latest(ctx)
 	if err != nil {
+		if errors.Is(err, update.ErrNoRelease) {
+			return update.Check{
+				Current:   info.Version,
+				NoRelease: true,
+				PageURL:   "https://github.com/" + update.DefaultRepo + "/releases",
+				Message:   "GitHub 仓库（" + update.DefaultRepo + "）当前尚未发布正式版本，暂无需更新。",
+			}
+		}
 		return update.Check{Current: info.Version, Message: "检查更新失败：" + err.Error()}
 	}
 	return update.Decide(info.Version, rel, pkg.AssetName)
@@ -397,6 +579,7 @@ func (a *App) CheckUpdate() update.Check {
 func (a *App) ApplyUpdate() InstallResult {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.stopLoginServer()
 	p, err := a.downloadLatest()
 	if err != nil {
 		return InstallResult{Message: "更新失败：" + err.Error()}

@@ -10,7 +10,7 @@
   window.__providers = providers;
   let installed = false;
   const entry = {
-    driver: "acpRegistry", displayName: "cloud-acp", enabled: true, environment: [],
+    driver: "acpRegistry", displayName: "cloud-acp", enabled: true,
     config: { source: "local", commandPath: installDir + "\\node.exe", commandArgs: [installDir + "\\dist\\src\\cli.js", "--vendor", "smart-router"] },
   };
   const node = () => installed
@@ -33,8 +33,9 @@
       { id: "github", name: "GitHub OAuth（PKCE）", kind: "oauth-pkce", enabled: false, note: "尚未配置 OAuth client id，暂不可用。", tested: "仅模拟测试" },
       { id: "google", name: "Google OAuth（PKCE）", kind: "oauth-pkce", enabled: false, note: "尚未配置 OAuth client id，暂不可用。", tested: "仅模拟测试" },
     ]),
-    Login: (id) => rec("Login", [id], { ok: true, kind: "cloud-acp-cli", message: "已在浏览器打开 cloud-acp 登录中心（kiro-cli login）。完成授权后回到这里继续。" }),
-    PlanRegistration: () => rec("PlanRegistration", [], { ok: installed, settingsPath, entryId: "acpRegistry_cloud_acp_local", entry, existing: providers.acpRegistry_cloud_acp_local, same: false, node: node(), message: installed ? "" : "还没有安装 cloud-acp 便携包" }),
+    Login: (id) => rec("Login", [id], { ok: true, kind: "cloud-acp-cli", message: "已在浏览器打开 cloud-acp 登录中心（kiro-cli login）。完成授权后可点击“检测登录状态”或直接继续。" }),
+    CheckCLIStatus: () => rec("CheckCLIStatus", [], { ok: true, vendors: [{ id: "kiro-cloud", ready: true, details: "ok" }, { id: "antigravity-cloud", ready: false, details: "miss" }, { id: "codex-cloud", ready: false, details: "miss" }], message: "已就绪后端：kiro-cloud" }),
+    PlanRegistration: () => rec("PlanRegistration", [], { ok: installed, settingsPath, entryId: "acpRegistry_cloud_acp_local", entry, existing: providers.acpRegistry_cloud_acp_local, same: JSON.stringify(providers.acpRegistry_cloud_acp_local) === JSON.stringify(entry), node: node(), message: installed ? "" : "还没有安装 cloud-acp 便携包" }),
     Register: (overwrite) => {
       const ex = providers.acpRegistry_cloud_acp_local;
       if (ex && JSON.stringify(ex) !== JSON.stringify(entry) && !overwrite) {
@@ -50,7 +51,9 @@
       return rec("Unregister", [removeFiles], { ok: true, action: had ? "removed" : "absent", backupPath: had ? settingsPath + ".bak-cloud-acp-20261207-080100" : "", settingsPath,
         message: (had ? "已从 T3 删除 acpRegistry_cloud_acp_local。" : "T3 中没有本程序的条目。") + (removeFiles ? " 已删除 " + installDir + "。" : "") });
     },
-    CheckUpdate: () => rec("CheckUpdate", [], { current: "0.1.1", latest: "0.2.0", available: true, message: "发现新版本 v0.2.0（当前 0.1.1）。" }),
+    CheckUpdate: () => rec("CheckUpdate", [], scenario === "fresh"
+      ? { current: "0.1.1", latest: "", available: false, noRelease: true, pageUrl: "https://github.com/weugit/cloud-acp/releases", message: "GitHub 仓库（weugit/cloud-acp）当前尚未发布正式版本，暂无需更新。" }
+      : { current: "0.1.1", latest: "0.2.0", available: true, message: "发现新版本 v0.2.0（当前 0.1.1）。" }),
     ApplyUpdate: () => rec("ApplyUpdate", [], { ok: true, message: "已安装到 " + installDir }),
     OpenURL: (u) => rec("OpenURL", [u], undefined),
   } } };

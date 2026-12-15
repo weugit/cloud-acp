@@ -3,6 +3,50 @@ import path from "node:path";
 import { resolveCloudAcpHome } from "./logger.js";
 import type { LedgerEvent, SessionRecord, VendorId } from "./types.js";
 
+export const DEFAULT_STALE_PENDING_MS = 10 * 60 * 1000;
+
+export function resolveStalePendingMs(): number {
+  const raw = process.env.SMART_ROUTER_STALE_PENDING_MS;
+  if (raw !== undefined && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return DEFAULT_STALE_PENDING_MS;
+}
+
+/**
+ * Self-heals dangling smart-router pending submissions that have no confirmed
+ * remoteTaskId and are older than maxAgeMs. Entries with a remoteTaskId are
+ * never pruned so accepted remote tasks can still be resumed without duplication.
+ */
+export function pruneStaleRoutedPending(
+  record: SessionRecord,
+  nowMs = Date.now(),
+  maxAgeMs = resolveStalePendingMs()
+): boolean {
+  const rawPending = record.metadata?.routedPending;
+  if (!rawPending || typeof rawPending !== "object" || Array.isArray(rawPending)) {
+    return false;
+  }
+  const pending = rawPending as Record<string, unknown>;
+  const fallbackTs = Date.parse(record.updatedAt);
+  let changed = false;
+
+  for (const [key, value] of Object.entries(pending)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const entry = value as Record<string, unknown>;
+    if (typeof entry.remoteTaskId === "string" && entry.remoteTaskId.trim() !== "") {
+      continue;
+    }
+    const entryTs = typeof entry.updatedAt === "string" ? Date.parse(entry.updatedAt) : fallbackTs;
+    if (Number.isFinite(entryTs) && nowMs - entryTs > maxAgeMs) {
+      delete pending[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 /**
  * OpenHands-inspired persistent session store + append-only event ledger.
  * Zero native bindings (works out of the box on Windows x64, macOS, and Linux).
@@ -47,7 +91,11 @@ export class SessionLedger {
   async getSession(sessionId: string): Promise<SessionRecord | null> {
     try {
       const raw = await fs.readFile(this.sessionPath(sessionId), "utf8");
-      return JSON.parse(raw) as SessionRecord;
+      const record = JSON.parse(raw) as SessionRecord;
+      if (pruneStaleRoutedPending(record)) {
+        await this.saveSession(record).catch(() => {});
+      }
+      return record;
     } catch {
       return null;
     }

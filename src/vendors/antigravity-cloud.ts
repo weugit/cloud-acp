@@ -1,5 +1,12 @@
 import { runCommand } from "../core/subprocess.js";
-import type { ModelChoice, TurnContext, TurnResult, VendorAdapter } from "../core/types.js";
+import {
+  RemoteSubmissionRejected,
+  type ModelChoice,
+  type SessionRecord,
+  type TurnContext,
+  type TurnResult,
+  type VendorAdapter,
+} from "../core/types.js";
 import { hydrateBranchIntoWorktree, inspectGitRepo } from "../core/worktree.js";
 import { runVendorCli } from "../setup/cli-login.js";
 
@@ -84,61 +91,112 @@ export class AntigravityCloudAdapter implements VendorAdapter {
     args.push("-i", ctx.promptText);
 
     let streamedMessage = false;
-    let detectedSessionId = ctx.session.remoteTaskId;
-    let detectedBranch = ctx.session.remoteBranch;
+    let observedSessionId: string | undefined;
+    let observedBranch: string | undefined;
+    let lastPersistedSessionId: string | undefined;
+    let lastPersistedBranch: string | undefined;
+    let persistError: unknown;
+    let persist = Promise.resolve();
     const rawFallbackLines: string[] = [];
 
-    await ctx.beforeRemoteSubmit?.();
-    const res = await this.run(this.bin, args, {
-      cwd: ctx.session.cwd,
-      signal: ctx.signal,
-      timeoutMs: Number(process.env.ANTIGRAVITY_TIMEOUT_MS || 1800000),
-      onStdoutLine: (line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        try {
-          const ev = JSON.parse(trimmed) as Record<string, unknown>;
-          if (typeof ev.session_id === "string") detectedSessionId = ev.session_id;
-          if (typeof ev.conversation_id === "string") detectedSessionId = ev.conversation_id;
-          if (typeof ev.branch === "string") detectedBranch = ev.branch;
-
-          const type = String(ev.type || "");
-          if (type === "thought" || type === "status" || type === "tool_use") {
-            const txt = String(ev.text ?? ev.content ?? ev.message ?? JSON.stringify(ev));
-            void ctx.emit.thought(`[antigravity-cloud] ${txt}\n`);
-          } else if (type === "assistant" || type === "message" || type === "result") {
-            const txt = String(ev.text ?? ev.content ?? ev.result ?? "");
-            if (txt) {
-              streamedMessage = true;
-              void ctx.emit.message(txt);
-            }
+    const schedulePersist = (patch: Partial<SessionRecord>) => {
+      persist = persist
+        .then(() => ctx.updateSession(patch))
+        .then(
+          () => undefined,
+          (err) => {
+            persistError ??= err;
           }
-        } catch {
-          rawFallbackLines.push(trimmed);
-        }
-      },
-      onStderrLine: (line) => {
-        if (line.trim()) void ctx.emit.thought(`[antigravity-cloud] ${line}\n`);
-      },
-    });
+        );
+    };
 
-    if (detectedSessionId || detectedBranch) {
-      await ctx.updateSession({
-        remoteTaskId: detectedSessionId,
-        remoteBranch: detectedBranch,
+    const handleJsonEvent = (ev: Record<string, unknown>, emitStream: boolean) => {
+      if (typeof ev.session_id === "string") observedSessionId = ev.session_id;
+      if (typeof ev.conversation_id === "string") observedSessionId = ev.conversation_id;
+      if (typeof ev.branch === "string") observedBranch = ev.branch;
+
+      if (
+        observedSessionId &&
+        (observedSessionId !== lastPersistedSessionId || observedBranch !== lastPersistedBranch)
+      ) {
+        lastPersistedSessionId = observedSessionId;
+        lastPersistedBranch = observedBranch;
+        schedulePersist({
+          remoteTaskId: observedSessionId,
+          remoteBranch: observedBranch ?? ctx.session.remoteBranch,
+        });
+      }
+
+      if (!emitStream) return;
+      const type = String(ev.type || "");
+      if (type === "thought" || type === "status" || type === "tool_use") {
+        const txt = String(ev.text ?? ev.content ?? ev.message ?? JSON.stringify(ev));
+        void ctx.emit.thought(`[antigravity-cloud] ${txt}\n`);
+      } else if (type === "assistant" || type === "message" || type === "result") {
+        const txt = String(ev.text ?? ev.content ?? ev.result ?? "");
+        if (txt) {
+          streamedMessage = true;
+          void ctx.emit.message(txt);
+        }
+      }
+    };
+
+    let res;
+    try {
+      res = await this.run(this.bin, args, {
+        cwd: ctx.session.cwd,
+        signal: ctx.signal,
+        timeoutMs: Number(process.env.ANTIGRAVITY_TIMEOUT_MS || 1800000),
+        onStdoutLine: (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          try {
+            const ev = JSON.parse(trimmed) as Record<string, unknown>;
+            handleJsonEvent(ev, true);
+          } catch {
+            rawFallbackLines.push(trimmed);
+          }
+        },
+        onStderrLine: (line) => {
+          if (line.trim()) void ctx.emit.thought(`[antigravity-cloud] ${line}\n`);
+        },
       });
+      if (!observedSessionId && res.stdout) {
+        for (const line of res.stdout.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const ev = JSON.parse(trimmed) as Record<string, unknown>;
+            handleJsonEvent(ev, false);
+          } catch {
+            // non-JSON stdout line
+          }
+        }
+      }
+    } finally {
+      await persist;
     }
+    if (persistError) throw persistError;
 
     if (res.aborted) {
-      return { stopReason: "cancelled", remoteTaskId: detectedSessionId };
+      return { stopReason: "cancelled", remoteTaskId: observedSessionId };
     }
     if (res.timedOut) {
       throw new Error(`Antigravity remote agent timed out on project ${project}.`);
     }
     if (res.code !== 0) {
-      throw new Error(
-        `\`${this.bin} --remote-agent\` exited with code ${res.code}:\n${res.stderr || res.stdout}`
-      );
+      const msg = `\`${this.bin} --remote-agent\` exited with code ${res.code}:\n${res.stderr || res.stdout}`;
+      if (!observedSessionId) throw new RemoteSubmissionRejected(msg);
+      throw new Error(msg);
+    }
+
+    const detectedSessionId = observedSessionId ?? ctx.session.remoteTaskId;
+    const detectedBranch = observedBranch ?? ctx.session.remoteBranch;
+    if (observedBranch && observedBranch !== lastPersistedBranch) {
+      await ctx.updateSession({
+        remoteTaskId: detectedSessionId,
+        remoteBranch: detectedBranch,
+      });
     }
 
     let hydrationNote = "";
